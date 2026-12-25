@@ -232,6 +232,17 @@ class TestAgentEvidenceKit(unittest.TestCase):
             self.assertEqual(rc_p, 0)
             self.assertEqual(resp_p["action"], "allow")
 
+            # PostToolUse context-bloat guard warns (fail-open, rc=0) when tool output exceeds 24KB
+            resp_post, rc_post = handle_hook_envelope(
+                {"event": "PostToolUse", "cwd": str(root), "tool_name": "run_command", "tool_output": "x" * 30000},
+                ledger_path=lp,
+                notices_path=np,
+            )
+            self.assertEqual(rc_post, 0)
+            self.assertEqual(resp_post["action"], "context")
+            self.assertIn("[aek:context-guard]", resp_post["text"])
+            self.assertIn("run_command", resp_post["text"])
+
             # Stop with --strict-stop blocks (rc=2) when an audit is FAIL
             record_audit("gate-fail", ["src.py"], root=root, tier=2, verdict="FAIL")
             resp_s, rc_s = handle_hook_envelope(

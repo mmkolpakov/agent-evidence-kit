@@ -25,6 +25,24 @@ from .otel import emit_genai_span
 
 DEFAULT_HOOK_MAX_CHARS = 640
 DEFAULT_BRIEF_MAX_CHARS = 1800
+DEFAULT_MAX_TOOL_OUTPUT_BYTES = 24576
+
+
+def _estimate_tool_output_bytes(envelope: dict[str, Any]) -> int:
+    """Estimate serialized payload size of tool output in a `PostToolUse` hook envelope."""
+    total = 0
+    for key in ("tool_response", "tool_output", "output", "response", "result"):
+        val = envelope.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str):
+            total += len(val.encode("utf-8", errors="replace"))
+        elif isinstance(val, (dict, list)):
+            try:
+                total += len(json.dumps(val, ensure_ascii=False).encode("utf-8", errors="replace"))
+            except Exception:
+                total += len(str(val).encode("utf-8", errors="replace"))
+    return total
 
 
 def build_brief(
@@ -150,8 +168,25 @@ def handle_hook_envelope(
         # Fail-open advisory check: never stalls routine autonomous work.
         resp = {"schema": "aek.hook/v1", "event": event, "action": "allow", "text": ""}
     elif event == "PostToolUse":
+        hints: list[str] = []
         ahint = format_hook_audit_hint(cwd, audits_path=audits_path, max_chars=160)
-        resp = {"schema": "aek.hook/v1", "event": event, "action": "context" if ahint else "allow", "text": ahint}
+        if ahint:
+            hints.append(ahint)
+        raw_cap = os.environ.get("AEK_MAX_TOOL_OUTPUT_BYTES", "").strip()
+        try:
+            cap_bytes = int(raw_cap) if raw_cap else DEFAULT_MAX_TOOL_OUTPUT_BYTES
+        except ValueError:
+            cap_bytes = DEFAULT_MAX_TOOL_OUTPUT_BYTES
+        if cap_bytes > 0:
+            out_bytes = _estimate_tool_output_bytes(envelope)
+            if out_bytes > cap_bytes:
+                tname = str(envelope.get("tool_name") or envelope.get("tool") or "tool").strip()
+                hints.append(
+                    f"[aek:context-guard] {tname} output ~{out_bytes // 1024}KB (> {cap_bytes // 1024}KB) — "
+                    "redirect verbose logs to a scratch file and tail to prevent >240K subagent bloat"
+                )
+        text = " | ".join(hints)
+        resp = {"schema": "aek.hook/v1", "event": event, "action": "context" if text else "allow", "text": text}
     elif event == "Stop":
         results = check_audits(root=cwd, audits_path=audits_path, fast_hook=True)
         bad = [

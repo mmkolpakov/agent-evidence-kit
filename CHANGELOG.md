@@ -2,6 +2,10 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.2.1] - 2026-12-25
+
+- **Non-destructive `PostToolUse` context-bloat guard (`[aek:context-guard]`):** warns (fail-open, `exit 0`, zero truncation) when serialized tool output exceeds `AEK_MAX_TOOL_OUTPUT_BYTES` (default `24576`), directing agents to redirect verbose command output to a scratch file and tail it to prevent `>240K` subagent context bloat.
+
 ## [0.2.0] - 2026-12-25
 
 - **100% sibling-free XDG neutrality:** removed all residual `bifrost` and `askit`/`agent-session-kit` path defaults and docstring mentions (`receipts.py` reads `.agent/receipts/*.jsonl`, `$AGENT_RECEIPTS_DIR`, `$AGENT_STATE_HOME/receipts`, and `AEK_RECEIPTS_PATHS`; `notice.py` defaults to `$AGENT_STATE_HOME/notices.json`). Enforced by a CI test (`test_zero_sibling_coupling_and_empty_home`) verifying zero occurrences of sibling names across `agent_evidence_kit/*.py` and full operation inside an isolated empty `$HOME`.
