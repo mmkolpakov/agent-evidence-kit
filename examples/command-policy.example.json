@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "blocked_patterns": [
+    "\\bcurl\\b[^\\n]*\\|\\s*(?:sh|bash|zsh)\\b",
+    "\\bwget\\b[^\\n]*\\|\\s*(?:sh|bash|zsh)\\b",
+    "\\bbase64\\s+-d\\b[^\\n]*\\|\\s*(?:sh|bash)\\b"
+  ],
+  "approved_url_hosts": [
+    "nexus.example",
+    "*.internal.example"
+  ],
+  "sensitive_path_globs": [
+    "**/env/prod/*",
+    "**/*.properties",
+    "**/.env",
+    "**/id_rsa*"
+  ],
+  "approved_exec_roots": [
+    "/home/work",
+    "/opt",
+    "/usr",
+    "/bin"
+  ]
+}

@@ -2,6 +2,11 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.3.0] - 2026-12-25
+
+- **Opt-in `PreToolUse` command policy guard (`agent_evidence_kit/guard.py`, `aek guard --dry-run`):** stdlib-only, zero-network, data-driven pre-execution guardrail reading `~/.config/agent/command-policy.json` (or `$AEK_COMMAND_POLICY`). Backwards-compatible no-op allow when absent; deterministically blocks (`exit 2`) configured download-to-shell pipelines, unapproved external URL hosts, sensitive path globs in CLI arguments (without echoing secret values), and execution outside `approved_exec_roots`. Added starter template `examples/command-policy.example.json`.
+- **Unified `PREFIX` installation portability (`install.sh`):** supports `PREFIX` / `AEK_PREFIX` / `AGENT_BIN_DIR` (e.g. `PREFIX=/opt/agent-tools ./install.sh` or `PREFIX="$WORK/.local" ./install.sh`) alongside existing `AEK_BIN_DIR` / `AEK_LIB_DIR`.
+
 ## [0.2.1] - 2026-12-25
 
 - **Non-destructive `PostToolUse` context-bloat guard (`[aek:context-guard]`):** warns (fail-open, `exit 0`, zero truncation) when serialized tool output exceeds `AEK_MAX_TOOL_OUTPUT_BYTES` (default `24576`), directing agents to redirect verbose command output to a scratch file and tail it to prevent `>240K` subagent context bloat.

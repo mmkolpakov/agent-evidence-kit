@@ -42,6 +42,7 @@ flowchart TB
 - `skills/agent-evidence/SKILL.md` — portable `agentskills.io` skill for Claude Code, Codex CLI, Antigravity, OpenCode, or Cursor.
 - `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI, OpenCode).
 - `examples/skip-ledger.example.json` — starter fail-closed skip ledger for explicit waived checks.
+- `examples/command-policy.example.json` — optional data-driven `PreToolUse` command policy (`aek guard --dry-run "<cmd>"`).
 - `examples/recipes/independent-auditor-and-blind-qa.md` — reusable Independent Auditor & Blind Consumer QA protocol.
 - `examples/ci/evidence-gate.yml` — copy-paste GitHub Actions gate publishing SARIF + in-toto attestations.
 

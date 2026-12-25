@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .audit import check_audits, format_hook_audit_hint
+from .guard import evaluate_pretool_guard
 from .ledger import (
     format_rollover_index,
     ledger_counts,
@@ -142,11 +143,13 @@ def handle_hook_envelope(
     ledger_path: str | Path | None = None,
     audits_path: str | Path | None = None,
     notices_path: str | Path | None = DEFAULT_NOTICES_PATH,
+    policy_path: str | Path | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Process a universal hook envelope (`SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|Stop`).
 
     Returns `(response_json, exit_code)` where `exit_code` is `0` (allow/context) or `2` (block).
-    Always fails open on `PreToolUse`; only blocks on `Stop` when `strict_stop=True` and audits fail.
+    Fails open on `PreToolUse` when no command policy is configured; blocks on `PreToolUse` when an
+    active/explicit policy denies or fails to parse, and on `Stop` when `strict_stop=True` and audits fail.
     """
     t0 = time.time_ns()
     event = str(envelope.get("event") or "UserPromptSubmit").strip()
@@ -165,8 +168,20 @@ def handle_hook_envelope(
         )
         resp = {"schema": "aek.hook/v1", "event": event, "action": "context" if text else "allow", "text": text}
     elif event == "PreToolUse":
-        # Fail-open advisory check: never stalls routine autonomous work.
-        resp = {"schema": "aek.hook/v1", "event": event, "action": "allow", "text": ""}
+        # Opt-in data-driven command policy guard (`~/.config/agent/command-policy.json`).
+        # Fail-open no-op when no policy file is configured.
+        res = evaluate_pretool_guard(envelope, policy_path=policy_path)
+        if res["decision"] == "deny":
+            resp = {
+                "schema": "aek.hook/v1",
+                "event": event,
+                "action": "block",
+                "reason_code": res["reason_code"],
+                "text": f"[aek:guard:{res['reason_code']}] {res['detail']}",
+            }
+            rc = 2
+        else:
+            resp = {"schema": "aek.hook/v1", "event": event, "action": "allow", "text": ""}
     elif event == "PostToolUse":
         hints: list[str] = []
         ahint = format_hook_audit_hint(cwd, audits_path=audits_path, max_chars=160)

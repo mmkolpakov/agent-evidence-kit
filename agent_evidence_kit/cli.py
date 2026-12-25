@@ -21,6 +21,7 @@ from .audit import (
     record_audit,
     remove_audit,
 )
+from .guard import evaluate_command, load_command_policy
 from .hooks import DEFAULT_BRIEF_MAX_CHARS, build_brief, handle_hook_envelope
 from .ledger import (
     DEFAULT_SCOPE,
@@ -342,6 +343,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         ledger_path=args.ledger,
         audits_path=args.audits,
         notices_path=args.notices,
+        policy_path=args.policy,
     )
     if args.format == "plain":
         if resp.get("text"):
@@ -357,6 +359,19 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     else:
         print(json.dumps(resp, ensure_ascii=False))
     return rc
+
+
+def _cmd_guard(args: argparse.Namespace) -> int:
+    policy, err = load_command_policy(args.policy)
+    if err:
+        print(f"Error: {err}", file=sys.stderr)
+        return 2
+    res = evaluate_command(args.command, policy)
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(f"[{res['decision'].upper()}] {res['reason_code']}" + (f": {res['detail']}" if res["detail"] else ""))
+    return 0 if res["decision"] == "allow" else 2
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -542,9 +557,18 @@ def build_parser() -> argparse.ArgumentParser:
     ph.add_argument("--ledger", default=None)
     ph.add_argument("--audits", default=None)
     ph.add_argument("--notices", default=DEFAULT_NOTICES_PATH)
+    ph.add_argument("--policy", default=None, help="Optional command-policy.json path for PreToolUse guard.")
     ph.add_argument("--strict-stop", action="store_true", help="Exit 2 on Stop when any audit receipt is not verified FRESH+PASS.")
     ph.add_argument("--format", choices=("json", "claude", "plain"), default="json")
     ph.set_defaults(func=_cmd_hook)
+
+    # guard
+    pg = sub.add_parser("guard", help="Test a shell command against the opt-in PreToolUse command policy (exit 0 allow / 2 deny).")
+    pg.add_argument("command", help="Command string to evaluate (never executed).")
+    pg.add_argument("--policy", default=None, help="Path to command-policy.json (default: ~/.config/agent/command-policy.json).")
+    pg.add_argument("--dry-run", action="store_true", help="Dry-run evaluation (always non-executing; kept for CLI clarity).")
+    pg.add_argument("--json", action="store_true")
+    pg.set_defaults(func=_cmd_guard)
 
     # validate
     pval = sub.add_parser("validate", help="Validate a JSON/JSONL file against schemas/v1/.")
