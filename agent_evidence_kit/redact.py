@@ -109,7 +109,7 @@ def render_pre_commit_hook_script() -> str:
     patterns_block = "\n".join(pat_lines)
     return (
         '#!/usr/bin/env python3\n'
-        '"""Git pre-commit secret gate installed by agent-session-kit."""\n\n'
+        '"""Git pre-commit secret gate installed by agent-evidence-kit."""\n\n'
         'import re\n'
         'import subprocess\n'
         'import sys\n\n'
@@ -132,7 +132,7 @@ def render_pre_commit_hook_script() -> str:
         'hits = [name for name, pat in PATTERNS if pat.search(blob)]\n'
         'if hits:\n'
         '    sys.stderr.write(\n'
-        '        "agent-session-kit pre-commit hook blocked commit: detected potential secrets ("\n'
+        '        "agent-evidence-kit pre-commit hook blocked commit: detected potential secrets ("\n'
         '        + ", ".join(hits)\n'
         '        + ").\\n"\n'
         '    )\n'

@@ -319,6 +319,50 @@ class TestAgentEvidenceKit(unittest.TestCase):
             ok_h, errs_h = validate_file(hooks_jl, kind="hook-envelope")
             self.assertTrue(ok_h, errs_h)
 
+    def test_zero_sibling_coupling_and_empty_home(self) -> None:
+        """CI sterilizer: zero textual or env references to bifrost / askit / agent-session-kit in core package."""
+        import re
+        from unittest import mock
+
+        pkg_dir = REPO_ROOT / "agent_evidence_kit"
+        forbidden = re.compile(r"\b(bifrost|askit|agent-session-kit|agent_session_kit)\b", re.IGNORECASE)
+        for py in sorted(pkg_dir.glob("*.py")):
+            txt = py.read_text(encoding="utf-8")
+            hits = forbidden.findall(txt)
+            self.assertEqual(hits, [], f"Sibling coupling leak {hits!r} in {py.name}")
+
+        # Full end-to-end record + verify inside an isolated empty HOME with neutral AGENT_STATE_HOME
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            fake_home = td / "empty_home"
+            fake_home.mkdir()
+            state_dir = td / "agent_state"
+            rdir = state_dir / "receipts"
+            rdir.mkdir(parents=True)
+            (rdir / "council.jsonl").write_text(
+                (FIXTURES_DIR / "golden_receipts_v1.jsonl").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            proj = td / "proj"
+            proj.mkdir()
+            (proj / "main.py").write_text("print('isolated')\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HOME": str(fake_home), "AGENT_STATE_HOME": str(state_dir)}, clear=False):
+                os.environ.pop("AGENT_RECEIPTS_DIR", None)
+                os.environ.pop("AEK_RECEIPTS_PATHS", None)
+                rec = record_audit(
+                    "isolated-ok",
+                    ["main.py"],
+                    root=proj,
+                    tier=3,
+                    verdict="PASS",
+                    oracle_cmd=f"{sys.executable} -c \"print('ok')\"",
+                    run_oracle=True,
+                    coverage=["unit"],
+                    council_receipt="q_1111aaaa2222",
+                )
+                self.assertEqual(rec["verdict"], "PASS")
+                self.assertEqual(cli_main(["verify", "--root", str(proj), "--strict"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

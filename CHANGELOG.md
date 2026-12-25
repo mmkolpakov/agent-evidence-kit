@@ -2,6 +2,11 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.2.0] - 2026-12-25
+
+- **100% sibling-free XDG neutrality:** removed all residual `bifrost` and `askit`/`agent-session-kit` path defaults and docstring mentions (`receipts.py` reads `.agent/receipts/*.jsonl`, `$AGENT_RECEIPTS_DIR`, `$AGENT_STATE_HOME/receipts`, and `AEK_RECEIPTS_PATHS`; `notice.py` defaults to `$AGENT_STATE_HOME/notices.json`). Enforced by a CI test (`test_zero_sibling_coupling_and_empty_home`) verifying zero occurrences of sibling names across `agent_evidence_kit/*.py` and full operation inside an isolated empty `$HOME`.
+- **Self-contained domain templates & examples:** added `examples/skip-ledger.example.json`, `examples/recipes/independent-auditor-and-blind-qa.md`, and `examples/ci/evidence-gate.yml` (SARIF + in-toto CI workflow).
+
 ## [0.1.0] - 2026-12-25
 
 - **Initial leaf-plane extraction:** standalone offline evidence, claim ledger, notice board, and universal hook responder with zero third-party dependencies and zero sibling-repo imports (enforced by CI AST boundary check).

@@ -131,12 +131,20 @@ def find_receipt(
         p = Path(os.path.expanduser(str(ep)))
         if p.is_file():
             candidates.append((p, str(p)))
-    # Legacy fallback path via env or standard cache location (read-only data file, no imports)
-    legacy_path = Path(
-        os.path.expanduser(os.environ.get("BIFROST_QUORUM_RECEIPTS_PATH", "~/.cache/bifrost/quorum-receipts.jsonl"))
-    )
-    if legacy_path.is_file():
-        candidates.append((legacy_path, "legacy-quorum-receipts"))
+    # Neutral XDG state receipts directory (`$AGENT_RECEIPTS_DIR` or `$AGENT_STATE_HOME/receipts/*.jsonl`)
+    state_receipts_raw = os.environ.get("AGENT_RECEIPTS_DIR", "").strip()
+    if state_receipts_raw:
+        sr_dir = Path(os.path.expanduser(state_receipts_raw))
+    else:
+        state_home = os.environ.get("AGENT_STATE_HOME") or os.environ.get("XDG_STATE_HOME")
+        sr_dir = (
+            Path(os.path.expanduser(state_home)) / ("receipts" if os.environ.get("AGENT_STATE_HOME") else "agent/receipts")
+            if state_home
+            else Path.home() / ".local" / "state" / "agent" / "receipts"
+        )
+    if sr_dir.is_dir():
+        for jf in sorted(sr_dir.glob("*.jsonl")):
+            candidates.append((jf, f"state-receipts/{jf.name}"))
 
     seen: set[Path] = set()
     for p, label in candidates:

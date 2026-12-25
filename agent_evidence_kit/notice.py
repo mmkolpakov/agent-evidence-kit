@@ -16,11 +16,20 @@ from typing import Any, Iterator
 from .redact import redact_text
 
 NOTICE_SCHEMA_VERSION = 1
-DEFAULT_NOTICES_PATH = os.path.expanduser(
-    os.environ.get("AEK_NOTICES_PATH")
-    or os.environ.get("ASKIT_NOTICES_PATH")
-    or "~/.local/share/agent-session-kit/notices.json"
-)
+def _default_notices_path() -> str:
+    explicit = (os.environ.get("AEK_NOTICES_PATH") or os.environ.get("AGENT_NOTICES_FILE") or "").strip()
+    if explicit:
+        return os.path.expanduser(explicit)
+    state_home = os.environ.get("AGENT_STATE_HOME", "").strip()
+    if state_home:
+        return os.path.expanduser(os.path.join(state_home, "notices.json"))
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    if xdg_state:
+        return os.path.expanduser(os.path.join(xdg_state, "agent", "notices.json"))
+    return os.path.expanduser("~/.local/state/agent/notices.json")
+
+
+DEFAULT_NOTICES_PATH = _default_notices_path()
 VALID_TAGS = ("observation", "release", "decision", "policy", "warning")
 VALID_AUTHORITIES = ("agent", "human")
 AGENT_ALLOWED_TAGS = frozenset({"observation", "release"})

@@ -32,10 +32,18 @@ flowchart TB
    - Drop the ~20-line snippet from `fragments/hooks/` (`claude-code.json`, `codex-cli.json`, or `opencode.json`) into your harness settings.
 4. **Enforce offline in GitHub Actions (with SARIF + in-toto Statement v1):**
    ```yaml
-   - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.1.0
+   - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.2.0
      with:
        strict: "true"
    ```
+
+## Templates & recipes
+
+- `skills/agent-evidence/SKILL.md` — portable `agentskills.io` skill for Claude Code, Codex CLI, Antigravity, OpenCode, or Cursor.
+- `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI, OpenCode).
+- `examples/skip-ledger.example.json` — starter fail-closed skip ledger for explicit waived checks.
+- `examples/recipes/independent-auditor-and-blind-qa.md` — reusable Independent Auditor & Blind Consumer QA protocol.
+- `examples/ci/evidence-gate.yml` — copy-paste GitHub Actions gate publishing SARIF + in-toto attestations.
 
 ## Core commands
 

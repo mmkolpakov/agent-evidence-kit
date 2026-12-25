@@ -1,13 +1,13 @@
-"""Content-addressed multi-file audit freshness tracker (`askit audit`).
+"""Content-addressed multi-file audit freshness tracker (`aek record|verify`).
 
 Prevents stale review/pool verdicts after structural edits across coupled artifacts
 (e.g. `.tex` + `supplement.tex` + `cover-letter.md` + code + renders):
 - Stores receipts in `.ai/audits.json` (`0600`, sidecar `.audits.json.lock` via `fcntl.flock`, atomic replace).
 - Computes a reproducible content-addressed `receipt_id` from `(name, tier, verdict, inputs, excludes, files.sha256)`
   (excluding checkout-local `mtime_ns` / timestamps).
-- Full re-hash in `check_audits(..., fast_hook=False)` (`askit audit check [--strict]`).
-- Bounded lock-free `stat()` + hash-confirm fast-path (`fast_hook=True`) for `askit prompt-hook`:
-  silent when all receipts are FRESH+PASS; surfaces `audit:STALE(...)` / `audit:FAIL(...)` / `audit:DEFER(...)`.
+- Full re-hash in `check_audits(..., fast_hook=False)` (`aek verify [--strict]`).
+- Bounded lock-free `stat()` + hash-confirm fast-path (`fast_hook=True`) for `aek hook`:
+  silent ONLY when all receipts are verified FRESH+PASS; surfaces `audit:STALE(...)` / `audit:FAIL(...)` / `audit:LEGACY(...)`.
 """
 
 from __future__ import annotations

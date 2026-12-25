@@ -6,9 +6,11 @@ BIN_DIR="${AEK_BIN_DIR:-$HOME/.local/bin}"
 LIB_DIR="${AEK_LIB_DIR:-$HOME/.local/share/agent-evidence-kit}"
 
 mkdir -p "$BIN_DIR" "$LIB_DIR"
-rm -rf "$LIB_DIR/agent_evidence_kit" "$LIB_DIR/schemas"
+rm -rf "$LIB_DIR/agent_evidence_kit" "$LIB_DIR/schemas" "$LIB_DIR/fragments" "$LIB_DIR/skills"
 cp -R "$REPO_DIR/agent_evidence_kit" "$LIB_DIR/agent_evidence_kit"
 cp -R "$REPO_DIR/schemas" "$LIB_DIR/schemas"
+cp -R "$REPO_DIR/fragments" "$LIB_DIR/fragments"
+cp -R "$REPO_DIR/skills" "$LIB_DIR/skills"
 
 cat > "$BIN_DIR/agent-evidence-kit" <<EOF
 #!/usr/bin/env bash

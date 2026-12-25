@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "description": "Fail-closed skip ledger: every skipped test must name an owner, concrete reason, and future UTC expiry date.",
+  "skips": [
+    {
+      "test": "tests/test_gpu_solver.py::test_cuda_fp16",
+      "reason": "GitHub ubuntu-latest runner has no CUDA GPU; covered by nightly GPU runner",
+      "owner": "platform-team",
+      "expires_utc": "2027-06-01T00:00:00Z"
+    }
+  ]
+}

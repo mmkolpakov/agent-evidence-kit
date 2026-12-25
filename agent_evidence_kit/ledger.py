@@ -25,7 +25,7 @@ from .redact import redact_text
 
 LEDGER_SCHEMA_VERSION = 1
 DEFAULT_LEDGER_PATH = os.path.expanduser(
-    os.environ.get("AEK_LEDGER_PATH") or os.environ.get("ASKIT_LEDGER_PATH") or ".ai/ledger.json"
+    os.environ.get("AEK_LEDGER_PATH") or os.environ.get("AGENT_LEDGER_PATH") or ".ai/ledger.json"
 )
 
 TIERS = ("OBSERVED", "VERIFIED", "TESTED", "PROVEN")
@@ -81,7 +81,7 @@ def resolve_default_ledger_path(
     """Resolve the target ledger path dynamically (explicit > AEK_LEDGER_PATH > git/workspace root)."""
     if explicit:
         return Path(os.path.expanduser(str(explicit)))
-    env_path = (os.environ.get("AEK_LEDGER_PATH") or os.environ.get("ASKIT_LEDGER_PATH") or "").strip()
+    env_path = (os.environ.get("AEK_LEDGER_PATH") or os.environ.get("AGENT_LEDGER_PATH") or "").strip()
     if env_path:
         return Path(os.path.expanduser(env_path))
     return find_workspace_root(cwd) / ".ai" / "ledger.json"
@@ -90,7 +90,7 @@ def resolve_default_ledger_path(
 def _configured_ephemeral_roots() -> list[Path]:
     """Derive ephemeral temp roots dynamically from OS tempdir and AEK_EPHEMERAL_ROOTS."""
     roots: list[Path] = [Path(tempfile.gettempdir()).resolve()]
-    raw = os.environ.get("AEK_EPHEMERAL_ROOTS") or os.environ.get("ASKIT_EPHEMERAL_ROOTS") or ""
+    raw = os.environ.get("AEK_EPHEMERAL_ROOTS") or os.environ.get("AGENT_EPHEMERAL_ROOTS") or ""
     for extra in raw.split(os.pathsep):
         if extra.strip():
             roots.append(Path(os.path.expanduser(extra.strip())).resolve())
