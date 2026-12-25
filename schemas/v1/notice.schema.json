@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mmkolpakov/agent-evidence-kit/schemas/v1/notice.schema.json",
+  "title": "Cross-Session Agent Notice v1",
+  "description": "Portable, redacted, TTL-bounded cross-session notice record.",
+  "type": "object",
+  "required": ["id", "tag", "authority", "namespace", "message", "created_utc"],
+  "properties": {
+    "id": { "type": "string", "minLength": 1 },
+    "tag": { "type": "string", "enum": ["observation", "release", "decision", "policy", "warning"] },
+    "authority": { "type": "string", "enum": ["agent", "human"] },
+    "namespace": { "type": "string", "minLength": 1 },
+    "message": { "type": "string", "minLength": 1 },
+    "source": { "type": "string" },
+    "ref": { "type": "string" },
+    "created_utc": { "type": "string" },
+    "expires_utc": { "type": "string" }
+  },
+  "additionalProperties": true
+}

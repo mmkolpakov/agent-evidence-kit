@@ -1,0 +1,566 @@
+"""Unified CLI (`aek` / `agent-evidence-kit`) for offline evidence, claim ledger, and native hooks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+from . import __version__
+from .audit import (
+    AUDIT_CLASSES,
+    AUDIT_TIERS,
+    AUDIT_VERDICTS,
+    DEFAULT_AUDITS_REL,
+    DEFAULT_ORACLE_TIMEOUT_S,
+    check_audits,
+    format_audit_report,
+    prune_legacy_audits,
+    record_audit,
+    remove_audit,
+)
+from .hooks import DEFAULT_BRIEF_MAX_CHARS, build_brief, handle_hook_envelope
+from .ledger import (
+    DEFAULT_SCOPE,
+    INVARIANT_AUTHORITIES,
+    INVARIANT_KINDS,
+    SCOPES,
+    SOURCES,
+    STALE_CACHE_SOURCE,
+    SYNTHETIC_SOURCE,
+    TIERS,
+    add_entry,
+    add_invariant,
+    format_rollover_index,
+    list_invariants,
+    load_ledger,
+    refute_entry,
+    remove_invariant,
+    resolve_default_ledger_path,
+)
+from .notice import (
+    DEFAULT_NOTICES_PATH,
+    DEFAULT_TTL_HOURS,
+    VALID_AUTHORITIES,
+    VALID_TAGS,
+    format_notices_markdown,
+    list_notices,
+    post_notice,
+)
+from .otel import emit_genai_span
+from .receipts import build_in_toto_statement, build_sarif_report
+from .schema import validate_file
+
+
+def _split_csv(items: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for item in items or []:
+        for part in str(item).split(","):
+            if part.strip():
+                out.append(part.strip())
+    return out
+
+
+def _cmd_record(args: argparse.Namespace) -> int:
+    t0 = time.time_ns()
+    rec = record_audit(
+        args.name,
+        _split_csv(args.inputs),
+        root=args.root,
+        audits_path=args.file,
+        tier=args.tier,
+        audit_class=args.audit_class,
+        verdict=args.verdict,
+        excludes=_split_csv(args.exclude),
+        note=args.note,
+        anchor=args.anchor,
+        oracle_cmd=args.oracle_cmd or args.run_oracle or "",
+        run_oracle=bool(args.oracle_cmd or args.run_oracle),
+        oracle_timeout_s=args.oracle_timeout,
+        coverage=args.coverage,
+        council_receipt=args.council_receipt or "",
+        skip_ledger=args.skip_ledger,
+        snapshot_ts=args.snapshot_ts or "",
+        max_input_age_hours=args.max_input_age_hours,
+        require_oracle=not args.allow_unverified,
+    )
+    emit_genai_span(
+        operation="audit.record",
+        attributes={"aek.audit.name": rec["name"], "aek.audit.verdict": rec["verdict"], "aek.audit.tier": rec["tier"]},
+        start_ns=t0,
+        end_ns=time.time_ns(),
+        status_ok=(rec["verdict"] == "PASS"),
+    )
+    if args.json:
+        print(json.dumps(rec, indent=2, ensure_ascii=False))
+    else:
+        extra = f" [downgraded: {rec['unverified_reason']}]" if rec.get("unverified_reason") else ""
+        print(
+            f"Recorded T{rec['tier']} audit `{rec['name']}` ({rec['verdict']}, "
+            f"{len(rec['files'])} files, id={rec['receipt_id']}){extra}"
+        )
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    t0 = time.time_ns()
+    results = check_audits(
+        root=args.root,
+        audits_path=args.file,
+        name=getattr(args, "name", None),
+        fast_hook=False,
+        max_input_age_hours=getattr(args, "max_input_age_hours", None),
+    )
+    all_ok = bool(results) and all(
+        r["status"] == "FRESH" and r["verdict"] == "PASS" and r.get("oracle_verified") and not r.get("issues")
+        for r in results
+    )
+    emit_genai_span(
+        operation="audit.verify",
+        attributes={"aek.verify.count": len(results), "aek.verify.all_ok": all_ok},
+        start_ns=t0,
+        end_ns=time.time_ns(),
+        status_ok=all_ok,
+    )
+    if args.json:
+        print(json.dumps(results, indent=2, ensure_ascii=False))
+    else:
+        print(format_audit_report(results))
+    if getattr(args, "strict", False) and not all_ok:
+        return 1
+    return 0
+
+
+def _cmd_remove(args: argparse.Namespace) -> int:
+    if not remove_audit(args.name, root=args.root, audits_path=args.file, reason=args.reason or ""):
+        print(f"Audit `{args.name}` not found.", file=sys.stderr)
+        return 1
+    print(f"Removed audit `{args.name}` (tombstone recorded).")
+    return 0
+
+
+def _cmd_prune_legacy(args: argparse.Namespace) -> int:
+    pruned = prune_legacy_audits(
+        root=args.root,
+        audits_path=args.file,
+        reason=args.reason or "archived legacy pre-v1.11 receipt",
+        dry_run=args.dry_run,
+    )
+    if args.json:
+        print(json.dumps({"dry_run": args.dry_run, "pruned": pruned}, indent=2, ensure_ascii=False))
+    elif not pruned:
+        print("No LEGACY receipts found.")
+    else:
+        verb = "Would archive" if args.dry_run else "Archived"
+        print(f"{verb} {len(pruned)} LEGACY receipt(s) into tombstones: {', '.join(pruned[:10])}" + ("..." if len(pruned) > 10 else ""))
+    return 0
+
+
+def _cmd_export(args: argparse.Namespace) -> int:
+    results = check_audits(
+        root=args.root,
+        audits_path=args.file,
+        fast_hook=False,
+        max_input_age_hours=args.max_input_age_hours,
+    )
+    if args.format == "sarif":
+        doc = build_sarif_report(results)
+    else:
+        doc = build_in_toto_statement(results, root=args.root, git_commit=args.git_commit or "")
+    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    if args.out and args.out != "-":
+        out_p = os.path.abspath(os.path.expanduser(args.out))
+        os.makedirs(os.path.dirname(out_p), exist_ok=True)
+        with open(out_p, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(f"Wrote {args.format} report ({len(results)} audits) to {out_p}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def _cmd_ledger(args: argparse.Namespace) -> int:
+    target = resolve_default_ledger_path(os.getcwd(), args.file)
+    act = args.ledger_cmd
+    if act == "add":
+        deps = _split_csv([args.depends_on]) if args.depends_on else []
+        entry, invalidated = add_entry(
+            target,
+            claim=args.claim,
+            tier=args.tier,
+            evidence=args.evidence or "",
+            depends_on=deps,
+            refuted=args.refuted,
+            reason=args.reason or "",
+            oracle_hash=args.oracle_hash or "",
+            entry_id=args.id,
+            source=args.source,
+            scope=args.scope,
+            strict_blind=args.strict_blind,
+        )
+        if args.json:
+            print(json.dumps({"entry": entry, "invalidated": invalidated}, indent=2, ensure_ascii=False))
+        else:
+            tag = "REFUTED" if entry["status"] == "REFUTED" else entry["tier"]
+            badge = (
+                " [SYNTHETIC · NOT EVIDENCE]"
+                if entry.get("source") == SYNTHETIC_SOURCE
+                else (" [STALE-CACHE]" if entry.get("source") == STALE_CACHE_SOURCE else "")
+            )
+            print(f"[{tag}]{badge} {entry['id']}: {entry['claim']}")
+        return 0
+    if act == "refute":
+        entry, invalidated = refute_entry(
+            target,
+            entry_id=args.id,
+            reason=args.reason,
+            evidence=args.evidence or "",
+            oracle_hash=args.oracle_hash or "",
+            source=args.source,
+        )
+        if args.json:
+            print(json.dumps({"entry": entry, "invalidated": invalidated}, indent=2, ensure_ascii=False))
+        else:
+            print(f"[REFUTED] {entry['id']}: {entry['claim']}")
+        return 0
+    if act == "index":
+        sys.stdout.write(format_rollover_index(target, max_facts=args.max_facts, scope=args.scope))
+        return 0
+    if act == "show":
+        data = load_ledger(target)
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    raise ValueError(f"Unknown ledger subcommand: {act}")
+
+
+def _cmd_pin(args: argparse.Namespace) -> int:
+    target = resolve_default_ledger_path(os.getcwd(), args.file)
+    act = args.pin_cmd
+    if act == "add":
+        rec = add_invariant(
+            target,
+            kind=args.kind,
+            rule=args.rule,
+            scope=args.scope,
+            authority=args.authority,
+            reason=args.reason or "",
+            invariant_id=args.id,
+        )
+        if args.json:
+            print(json.dumps(rec, indent=2, ensure_ascii=False))
+        else:
+            print(f"[{rec['kind']}:{rec['authority']}] {rec['id']}: {rec['rule']}")
+        return 0
+    if act == "list":
+        invs = list_invariants(target, active_only=not args.all, scope=args.scope, kind=args.kind)
+        if args.json:
+            print(json.dumps(invs, indent=2, ensure_ascii=False))
+        elif not invs:
+            print(f"No pinned invariants in {target}.")
+        else:
+            for inv in invs:
+                print(f"- {inv['id']} [{inv['kind']}:{inv['authority']}]: {inv['rule']}")
+        return 0
+    if act == "remove":
+        ok = remove_invariant(target, invariant_id=args.id, disable_only=args.disable)
+        if not ok:
+            print(f"Invariant `{args.id}` not found.", file=sys.stderr)
+            return 1
+        print(f"{'Disabled' if args.disable else 'Removed'} invariant `{args.id}`.")
+        return 0
+    raise ValueError(f"Unknown pin subcommand: {act}")
+
+
+def _cmd_notice(args: argparse.Namespace) -> int:
+    act = args.notice_cmd
+    if act == "post":
+        rec = post_notice(
+            args.message,
+            path=args.file,
+            tag=args.tag,
+            authority=args.authority,
+            namespace=args.namespace,
+            ttl_hours=args.ttl_hours,
+            source=args.source or "",
+            ref=args.ref or "",
+        )
+        if args.json:
+            print(json.dumps(rec, indent=2, ensure_ascii=False))
+        else:
+            badge = "UNTRUSTED-PEER" if rec["authority"] == "agent" else "human"
+            print(f"[{rec['tag'].upper()}:{badge}] [{rec['namespace']}] {rec['id']}: {rec['message']}")
+        return 0
+    if act == "list":
+        if args.json:
+            print(
+                json.dumps(
+                    list_notices(args.file, limit=args.limit, tag=args.tag, namespace=args.namespace, include_expired=args.include_expired),
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            md = format_notices_markdown(args.file, limit=args.limit, tag=args.tag, namespace=args.namespace)
+            sys.stdout.write(md if md else f"No active notices in {args.file}.\n")
+        return 0
+    raise ValueError(f"Unknown notice subcommand: {act}")
+
+
+def _cmd_brief(args: argparse.Namespace) -> int:
+    out = build_brief(
+        args.cwd,
+        ledger_path=args.ledger,
+        audits_path=args.audits,
+        notices_path=args.notices,
+        scope=args.scope,
+        max_chars=args.max_chars,
+    )
+    if out:
+        print(out)
+    return 0
+
+
+def _cmd_hook(args: argparse.Namespace) -> int:
+    raw = "" if sys.stdin.isatty() else sys.stdin.read()
+    envelope: dict[str, object] = {}
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                envelope = parsed
+        except json.JSONDecodeError:
+            envelope = {}
+    if args.event:
+        envelope["event"] = args.event
+    if args.cwd:
+        envelope["cwd"] = args.cwd
+    resp, rc = handle_hook_envelope(
+        envelope,
+        strict_stop=args.strict_stop,
+        ledger_path=args.ledger,
+        audits_path=args.audits,
+        notices_path=args.notices,
+    )
+    if args.format == "plain":
+        if resp.get("text"):
+            print(resp["text"])
+    elif args.format == "claude":
+        if resp.get("text"):
+            print(json.dumps({
+                "hookSpecificOutput": {
+                    "hookEventName": resp["event"],
+                    "additionalContext": resp["text"],
+                }
+            }, ensure_ascii=False))
+    else:
+        print(json.dumps(resp, ensure_ascii=False))
+    return rc
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    ok, errs = validate_file(args.path, kind=args.kind)
+    if args.json:
+        print(json.dumps({"ok": ok, "path": args.path, "errors": errs}, indent=2, ensure_ascii=False))
+    elif ok:
+        print(f"OK: {args.path}")
+    else:
+        for e in errs:
+            print(f"FAIL: {e}", file=sys.stderr)
+    return 0 if ok else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="aek",
+        description="Offline content-addressed evidence, claim ledger, and universal hook responder for AI coding harnesses.",
+    )
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    # record
+    pr = sub.add_parser("record", help="Record an oracle-bound, content-addressed audit receipt.")
+    pr.add_argument("name")
+    pr.add_argument("--root", default=".")
+    pr.add_argument("--file", default=None)
+    pr.add_argument("--inputs", action="append", required=True)
+    pr.add_argument("--tier", type=int, choices=AUDIT_TIERS, default=3)
+    pr.add_argument("--class", dest="audit_class", choices=AUDIT_CLASSES, default="code")
+    pr.add_argument("--verdict", choices=AUDIT_VERDICTS, default="PASS")
+    pr.add_argument("--exclude", action="append", default=[])
+    pr.add_argument("--note", default="")
+    pr.add_argument("--anchor", default="")
+    pr.add_argument("--oracle-cmd", default="", help="Executable oracle command (shell=False; binds exit code + output SHA-256).")
+    pr.add_argument("--run-oracle", default="", help="Alias for --oracle-cmd.")
+    pr.add_argument("--oracle-timeout", type=int, default=DEFAULT_ORACLE_TIMEOUT_S)
+    pr.add_argument("--coverage", action="append", default=[])
+    pr.add_argument("--council-receipt", default="")
+    pr.add_argument("--skip-ledger", default=None)
+    pr.add_argument("--snapshot-ts", default="")
+    pr.add_argument("--max-input-age-hours", type=float, default=None)
+    pr.add_argument("--allow-unverified", action="store_true")
+    pr.add_argument("--json", action="store_true")
+    pr.set_defaults(func=_cmd_record)
+
+    # verify / status
+    for alias in ("verify", "status"):
+        pv = sub.add_parser(alias, help="Verify freshness, integrity, snapshot age, and v1 invariants offline.")
+        pv.add_argument("--root", default=".")
+        pv.add_argument("--file", default=None)
+        pv.add_argument("--name", default=None)
+        pv.add_argument("--max-input-age-hours", type=float, default=None)
+        pv.add_argument("--strict", action="store_true")
+        pv.add_argument("--json", action="store_true")
+        pv.set_defaults(func=_cmd_verify)
+
+    # remove & prune-legacy
+    prm = sub.add_parser("remove", help="Remove a named audit receipt (records append-only tombstone).")
+    prm.add_argument("name")
+    prm.add_argument("--root", default=".")
+    prm.add_argument("--file", default=None)
+    prm.add_argument("--reason", default="")
+    prm.set_defaults(func=_cmd_remove)
+
+    ppl = sub.add_parser("prune-legacy", help="Archive all LEGACY receipts into tombstones in one pass.")
+    ppl.add_argument("--root", default=".")
+    ppl.add_argument("--file", default=None)
+    ppl.add_argument("--reason", default="archived legacy pre-v1.11 receipt")
+    ppl.add_argument("--dry-run", action="store_true")
+    ppl.add_argument("--json", action="store_true")
+    ppl.set_defaults(func=_cmd_prune_legacy)
+
+    # export (SARIF / in-toto)
+    px = sub.add_parser("export", help="Export offline verification results as SARIF 2.1.0 or in-toto Statement v1.")
+    px.add_argument("--format", choices=("sarif", "in-toto"), default="in-toto")
+    px.add_argument("--root", default=".")
+    px.add_argument("--file", default=None)
+    px.add_argument("--max-input-age-hours", type=float, default=None)
+    px.add_argument("--git-commit", default="")
+    px.add_argument("--out", default="-")
+    px.set_defaults(func=_cmd_export)
+
+    # ledger
+    pl = sub.add_parser("ledger", help="Manage grounded claim ledger with depends_on invalidation.")
+    pl.add_argument("--file", default=None)
+    lsub = pl.add_subparsers(dest="ledger_cmd", required=True)
+    pla = lsub.add_parser("add")
+    pla.add_argument("claim")
+    pla.add_argument("--tier", choices=TIERS, default="VERIFIED")
+    pla.add_argument("--source", choices=SOURCES, default="oracle")
+    pla.add_argument("--scope", choices=SCOPES, default=DEFAULT_SCOPE)
+    pla.add_argument("--evidence", default="")
+    pla.add_argument("--depends-on", default="")
+    pla.add_argument("--refuted", action="store_true")
+    pla.add_argument("--reason", default="")
+    pla.add_argument("--oracle-hash", default="")
+    pla.add_argument("--id", default=None)
+    pla.add_argument("--strict-blind", action="store_true")
+    pla.add_argument("--json", action="store_true")
+    pla.set_defaults(func=_cmd_ledger)
+
+    plr = lsub.add_parser("refute")
+    plr.add_argument("id")
+    plr.add_argument("--reason", required=True)
+    plr.add_argument("--evidence", default="")
+    plr.add_argument("--oracle-hash", default="")
+    plr.add_argument("--source", choices=SOURCES, default="oracle")
+    plr.add_argument("--json", action="store_true")
+    plr.set_defaults(func=_cmd_ledger)
+
+    pli = lsub.add_parser("index")
+    pli.add_argument("--max-facts", type=int, default=12)
+    pli.add_argument("--scope", choices=SCOPES, default=None)
+    pli.set_defaults(func=_cmd_ledger)
+
+    pls = lsub.add_parser("show")
+    pls.set_defaults(func=_cmd_ledger)
+
+    # pin
+    pp = sub.add_parser("pin", help="Pin durable NEVER/MUST invariants (non-nagging agent default; human pins immutable).")
+    pp.add_argument("--file", default=None)
+    psub = pp.add_subparsers(dest="pin_cmd", required=True)
+    ppa = psub.add_parser("add")
+    ppa.add_argument("rule")
+    ppa.add_argument("--kind", choices=INVARIANT_KINDS, default="NEVER")
+    ppa.add_argument("--scope", default="global")
+    ppa.add_argument("--authority", choices=INVARIANT_AUTHORITIES, default="agent")
+    ppa.add_argument("--reason", default="")
+    ppa.add_argument("--id", default=None)
+    ppa.add_argument("--json", action="store_true")
+    ppa.set_defaults(func=_cmd_pin)
+
+    ppl2 = psub.add_parser("list")
+    ppl2.add_argument("--all", action="store_true")
+    ppl2.add_argument("--scope", default=None)
+    ppl2.add_argument("--kind", choices=INVARIANT_KINDS, default=None)
+    ppl2.add_argument("--json", action="store_true")
+    ppl2.set_defaults(func=_cmd_pin)
+
+    ppr = psub.add_parser("remove")
+    ppr.add_argument("id")
+    ppr.add_argument("--disable", action="store_true")
+    ppr.set_defaults(func=_cmd_pin)
+
+    # notice
+    pn = sub.add_parser("notice", help="Cross-session portable notice board.")
+    pn.add_argument("--file", default=DEFAULT_NOTICES_PATH)
+    nsub = pn.add_subparsers(dest="notice_cmd", required=True)
+    pnp = nsub.add_parser("post")
+    pnp.add_argument("message")
+    pnp.add_argument("--tag", choices=VALID_TAGS, default="observation")
+    pnp.add_argument("--authority", choices=VALID_AUTHORITIES, default="agent")
+    pnp.add_argument("--namespace", default="local/default")
+    pnp.add_argument("--ttl-hours", type=int, default=DEFAULT_TTL_HOURS)
+    pnp.add_argument("--source", default="")
+    pnp.add_argument("--ref", default="")
+    pnp.add_argument("--json", action="store_true")
+    pnp.set_defaults(func=_cmd_notice)
+
+    pnl = nsub.add_parser("list")
+    pnl.add_argument("--limit", type=int, default=12)
+    pnl.add_argument("--tag", choices=VALID_TAGS, default=None)
+    pnl.add_argument("--namespace", default=None)
+    pnl.add_argument("--include-expired", action="store_true")
+    pnl.add_argument("--json", action="store_true")
+    pnl.set_defaults(func=_cmd_notice)
+
+    # brief
+    pb = sub.add_parser("brief", help="Emit a compact subagent inheritance brief.")
+    pb.add_argument("--cwd", default=".")
+    pb.add_argument("--ledger", default=None)
+    pb.add_argument("--audits", default=None)
+    pb.add_argument("--notices", default=None)
+    pb.add_argument("--scope", default=None)
+    pb.add_argument("--max-chars", type=int, default=DEFAULT_BRIEF_MAX_CHARS)
+    pb.set_defaults(func=_cmd_brief)
+
+    # hook
+    ph = sub.add_parser("hook", help="Stateless native hook responder (stdin JSON -> stdout JSON, exit 0/2).")
+    ph.add_argument("--event", choices=("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"), default=None)
+    ph.add_argument("--cwd", default=None)
+    ph.add_argument("--ledger", default=None)
+    ph.add_argument("--audits", default=None)
+    ph.add_argument("--notices", default=DEFAULT_NOTICES_PATH)
+    ph.add_argument("--strict-stop", action="store_true", help="Exit 2 on Stop when any audit receipt is not verified FRESH+PASS.")
+    ph.add_argument("--format", choices=("json", "claude", "plain"), default="json")
+    ph.set_defaults(func=_cmd_hook)
+
+    # validate
+    pval = sub.add_parser("validate", help="Validate a JSON/JSONL file against schemas/v1/.")
+    pval.add_argument("path")
+    pval.add_argument("--kind", choices=("auto", "receipt", "ledger", "notice", "hook-envelope"), default="auto")
+    pval.add_argument("--json", action="store_true")
+    pval.set_defaults(func=_cmd_validate)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except (FileNotFoundError, KeyError, PermissionError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1

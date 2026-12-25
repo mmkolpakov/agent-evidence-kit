@@ -1,0 +1,52 @@
+name: "Agent Evidence Offline Verify"
+description: "Verify content-addressed audit receipts offline and emit SARIF 2.1.0 + in-toto Statement v1 artifacts."
+inputs:
+  root:
+    description: "Repository root directory"
+    required: false
+    default: "."
+  audits_file:
+    description: "Optional explicit path to audits.json"
+    required: false
+    default: ""
+  max_input_age_hours:
+    description: "Optional maximum snapshot age in hours"
+    required: false
+    default: ""
+  strict:
+    description: "Fail the workflow if any receipt is not verified FRESH+PASS"
+    required: false
+    default: "true"
+  sarif_out:
+    description: "Output path for SARIF 2.1.0 report"
+    required: false
+    default: "aek-results.sarif"
+  intoto_out:
+    description: "Output path for in-toto Statement v1 predicate"
+    required: false
+    default: "aek-statement.intoto.json"
+runs:
+  using: "composite"
+  steps:
+    - name: Verify evidence offline & export SARIF / in-toto
+      shell: bash
+      env:
+        AEK_ROOT: ${{ inputs.root }}
+        AEK_FILE: ${{ inputs.audits_file }}
+        AEK_MAX_AGE: ${{ inputs.max_input_age_hours }}
+        AEK_STRICT: ${{ inputs.strict }}
+        AEK_SARIF: ${{ inputs.sarif_out }}
+        AEK_INTOTO: ${{ inputs.intoto_out }}
+      run: |
+        set -euo pipefail
+        export PYTHONPATH="${{ github.action_path }}/../../..:${PYTHONPATH:-}"
+        ARGS=(--root "$AEK_ROOT")
+        [ -n "$AEK_FILE" ] && ARGS+=(--file "$AEK_FILE")
+        [ -n "$AEK_MAX_AGE" ] && ARGS+=(--max-input-age-hours "$AEK_MAX_AGE")
+        python3 -m agent_evidence_kit export --format sarif "${ARGS[@]}" --out "$AEK_SARIF"
+        python3 -m agent_evidence_kit export --format in-toto "${ARGS[@]}" --git-commit "${GITHUB_SHA:-}" --out "$AEK_INTOTO"
+        if [ "$AEK_STRICT" = "true" ]; then
+          python3 -m agent_evidence_kit verify "${ARGS[@]}" --strict
+        else
+          python3 -m agent_evidence_kit verify "${ARGS[@]}"
+        fi

@@ -1,0 +1,58 @@
+# agent-evidence-kit (`aek`)
+
+Offline, content-addressed evidence, epistemic claim ledger, and stateless native-hook verification plane for AI coding harnesses.
+
+**No models. No agent loop. No background daemon. No network required to verify.**
+
+## Why this exists
+
+Coding harnesses (Claude Code, Codex CLI, Antigravity, OpenCode, Cursor) already own execution loops, sandboxing, tool dispatch, and native hooks. `agent-evidence-kit` does not compete with them — it is the **leaf evidence plane** they plug into:
+
+```mermaid
+flowchart TB
+  subgraph Leaf["agent-evidence-kit (Offline Leaf — Zero Upstream Imports)"]
+    S["schemas/v1/ (receipt, ledger, notice, hook-envelope)"]
+    V["aek record/verify/prune-legacy + ledger/pin/notice + stateless hooks + SARIF/in-toto + OTel"]
+  end
+  M["Model / Council Gateways\n(e.g. bifrost-agent-kit, LiteLLM, CI)"] -- "write .agent/receipts/*.jsonl" --> S
+  H["Any Coding Harness\n(Claude Code, Codex CLI, Antigravity, OpenCode)"] -- "AGENTS.md + SKILL.md + native hooks" --> V
+```
+
+## Plug into any harness in <5 minutes
+
+1. **Install (`aek` / `agent-evidence-kit`, Python 3.11+ stdlib only):**
+   ```bash
+   ./install.sh
+   aek --version
+   ```
+2. **Add the portable skill & instructions:**
+   - Copy `skills/agent-evidence/SKILL.md` (`agentskills.io`) into your repo's `.agents/skills/agent-evidence/`.
+   - Append `fragments/AGENTS.fragment.md` to your `AGENTS.md`.
+3. **Wire native hooks (no dispatcher required):**
+   - Drop the ~20-line snippet from `fragments/hooks/` (`claude-code.json`, `codex-cli.json`, or `opencode.json`) into your harness settings.
+4. **Enforce offline in GitHub Actions (with SARIF + in-toto Statement v1):**
+   ```yaml
+   - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.1.0
+     with:
+       strict: "true"
+   ```
+
+## Core commands
+
+- `aek record <name> --inputs src/** --class code --tier 3 --coverage unit --oracle-cmd "python3 -m unittest"`
+- `aek verify --strict [--max-input-age-hours 24]` — offline SHA-256 freshness, `receipt_id` integrity (`INVALID`), pre-v1.11 detection (`LEGACY`), and snapshot freshness (`STALE-CACHE`).
+- `aek prune-legacy [--dry-run]` — archive legacy pre-v1.11 receipts into append-only `tombstones` in one pass.
+- `aek export --format sarif|in-toto --out report.json` — emit SARIF 2.1.0 or an `in-toto` Statement v1 predicate.
+- `aek ledger add|refute|index|show` — `PROVEN`/`TESTED`/`VERIFIED`/`OBSERVED`/`REFUTED` claims with transitive `depends_on` invalidation and `synthetic_audience`/`stale_cache` caps.
+- `aek pin add|list|remove` — durable `NEVER`/`MUST` invariants (autonomous `agent` default; human-owned pins immutable).
+- `aek notice post|list` & `aek brief` — cross-session notice board and bounded subagent inheritance briefs.
+- `aek hook --event UserPromptSubmit|PreToolUse|PostToolUse|Stop|SessionStart` — stateless stdin/stdout JSON hook responder (`exit 0` or `exit 2`).
+- `aek validate <file.json|jsonl>` — validate artifacts offline against `schemas/v1/`.
+
+## OpenTelemetry GenAI (`gen_ai.*`)
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to emit opt-in OTLP/HTTP JSON spans (`gen_ai.operation.name`, W3C `traceparent` propagation, zero prompt/code payloads).
+
+## License & Authors
+
+MIT License — Maxim Kolpakov, Fedor Kolpakov.
