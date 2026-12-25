@@ -2,6 +2,13 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.4.0] - 2026-12-25
+
+- **Public Python provenance API (`agent_evidence_kit/__init__.py`, `receipts.py`, `schema.py`):** exported `emit_receipt`, `verify_receipt`, `canonical_receipt_bytes`, `load_schema`, `validate_receipt_v1`, `compute_independence`, `build_in_toto_statement`, and `build_sarif_report` as a clean zero-dependency MIT library API.
+- **Bundled `schemas/v1/*.json` inside the Python package & wheel (`pyproject.toml`):** packaged `agent_evidence_kit/schemas/v1/*.json` via `package-data` and `importlib.resources` (`load_schema()`), with CI byte-parity checks against root `schemas/v1/*.json`.
+- **Extensible `receipt/v1` provenance envelope:** added vendor-namespaced `kind` (`x-[a-z0-9][a-z0-9._-]{1,62}` alongside core `quorum|oracle|tool|handoff`), optional `assertion_type`, lossless `source_ref` (`system`, `uri`, `record_hash`, `offset`) for linking external WORM audit logs without replacing them, and deterministic `digest_sha256` canonical integrity check (`canonical_receipt_bytes`).
+- **Explicit security boundaries:** kept advisory `agent_evidence_kit.guard` outside root `__all__` and documented clearly that `receipt/v1` is a provenance envelope (not a WORM log) and `aek guard` is an advisory linter (not an OS sandbox).
+
 ## [0.3.0] - 2026-12-25
 
 - **Opt-in `PreToolUse` command policy guard (`agent_evidence_kit/guard.py`, `aek guard --dry-run`):** stdlib-only, zero-network, data-driven pre-execution guardrail reading `~/.config/agent/command-policy.json` (or `$AEK_COMMAND_POLICY`). Backwards-compatible no-op allow when absent; deterministically blocks (`exit 2`) configured download-to-shell pipelines, unapproved external URL hosts, sensitive path globs in CLI arguments (without echoing secret values), and execution outside `approved_exec_roots`. Added starter template `examples/command-policy.example.json`.

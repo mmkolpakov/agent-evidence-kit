@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mmkolpakov/agent-evidence-kit/schemas/v1/receipt.schema.json",
+  "title": "Agent Evidence Receipt v1",
+  "description": "Self-describing, content-addressed provenance/attestation envelope emitted by a model council, deterministic oracle, tool gate, handoff producer, or vendor-namespaced producer (x-*). Represents an attestation envelope, not a replacement for a WORM audit log or OS sandbox.",
+  "type": "object",
+  "required": ["schema_version", "receipt_id", "kind", "recorded_utc", "producer"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "receipt_id": { "type": "string", "pattern": "^[a-z]_[0-9a-f]{8,64}$" },
+    "kind": {
+      "type": "string",
+      "oneOf": [
+        { "enum": ["quorum", "oracle", "tool", "handoff"] },
+        { "pattern": "^x-[a-z0-9][a-z0-9._-]{1,62}$" }
+      ]
+    },
+    "assertion_type": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "recorded_utc": { "type": "string", "minLength": 10 },
+    "producer": {
+      "type": "object",
+      "required": ["id", "transport"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "version": { "type": "string" },
+        "transport": { "type": "string", "minLength": 1 }
+      }
+    },
+    "subject": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "sha256"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "source_ref": {
+      "type": "object",
+      "description": "Optional lossless pointer to an authoritative external system (e.g. WORM audit chain record hash & offset).",
+      "required": ["system"],
+      "properties": {
+        "system": { "type": "string", "minLength": 1 },
+        "uri": { "type": "string" },
+        "record_hash": { "type": "string", "pattern": "^[0-9a-f]{16,128}$" },
+        "offset": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "digest_sha256": {
+      "type": "string",
+      "description": "SHA-256 of canonical UTF-8 JSON bytes (sorted keys, compact separators, excluding digest_sha256).",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "prompt_sha256": { "type": "string", "pattern": "^[0-9a-f]{8,64}$" },
+    "quorum": {
+      "type": "object",
+      "required": ["status", "quorum_met", "succeeded", "total", "min_quorum"],
+      "properties": {
+        "status": { "type": "string", "enum": ["COMPLETE", "DEGRADED", "INCONCLUSIVE"] },
+        "quorum_met": { "type": "boolean" },
+        "succeeded": { "type": "integer", "minimum": 0 },
+        "total": { "type": "integer", "minimum": 1 },
+        "min_quorum": { "type": "integer", "minimum": 1 },
+        "targets": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target"],
+        "properties": {
+          "target": { "type": "string" },
+          "model": { "type": "string" },
+          "provider": { "type": "string" },
+          "family": { "type": "string" },
+          "ok": { "type": "boolean" },
+          "output_sha256": { "type": "string" }
+        }
+      }
+    },
+    "independence": {
+      "type": "object",
+      "properties": {
+        "providers": { "type": "integer", "minimum": 0 },
+        "families": { "type": "integer", "minimum": 0 },
+        "shared_prefix": { "type": "boolean" },
+        "effective_n": { "type": "number", "minimum": 0 }
+      }
+    },
+    "trace": {
+      "type": "object",
+      "properties": {
+        "traceparent": { "type": "string" }
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -6,20 +6,281 @@ Strictly offline — zero network, zero model calls, zero sibling repo imports.
 from __future__ import annotations
 
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import math
 import os
+import secrets
 from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .schema import validate_receipt_v1
+from .schema import is_valid_receipt_kind, validate_receipt_v1
 
 DEFAULT_AGENT_RECEIPTS_REL = ".agent/receipts"
 IN_TOTO_STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 AEK_PREDICATE_TYPE = "https://github.com/mmkolpakov/agent-evidence-kit/predicates/verification/v1"
 SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+
+
+def canonical_receipt_bytes(receipt: dict[str, Any]) -> bytes:
+    """Return deterministic UTF-8 canonical JSON bytes for a receipt (excluding `digest_sha256`).
+
+    Uses sorted keys, compact separators (`,`, `:`), `ensure_ascii=False`, and `allow_nan=False`
+    so Python and non-Python verifiers can reproduce byte-identical digests offline.
+    """
+    if not isinstance(receipt, dict):
+        raise TypeError("receipt must be a dict")
+    payload = {k: v for k, v in receipt.items() if k != "digest_sha256"}
+    return json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _resolve_safe_subject_path(rel_or_path: str, root_p: Path) -> Path:
+    raw = str(rel_or_path or "").strip()
+    if not raw or "\x00" in raw:
+        raise ValueError(f"Invalid subject path: {rel_or_path!r}")
+    cand = Path(raw)
+    if cand.is_absolute():
+        raise ValueError(f"Absolute subject path not allowed under root verification: {raw!r}")
+    resolved = (root_p / cand).resolve()
+    try:
+        resolved.relative_to(root_p)
+    except ValueError as exc:
+        raise ValueError(f"Subject path escapes root directory: {raw!r}") from exc
+    return resolved
+
+
+def emit_receipt(
+    *,
+    kind: str,
+    producer_id: str,
+    transport: str = "python-api",
+    producer_version: str = "",
+    subject: list[dict[str, str]] | None = None,
+    subject_paths: list[str | Path] | None = None,
+    root: str | Path | None = None,
+    assertion_type: str | None = None,
+    source_ref: dict[str, Any] | None = None,
+    quorum: dict[str, Any] | None = None,
+    models: list[dict[str, Any]] | None = None,
+    independence: dict[str, Any] | None = None,
+    traceparent: str | None = None,
+    extra: dict[str, Any] | None = None,
+    receipt_id: str | None = None,
+    recorded_utc: str | None = None,
+    include_digest: bool = True,
+    out_jsonl: str | Path | None = None,
+) -> dict[str, Any]:
+    """Build, validate, and optionally append a canonical `receipt/v1` provenance envelope.
+
+    Raises `ValueError` on invalid schema fields (fail-closed).
+    """
+    if not is_valid_receipt_kind(kind):
+        raise ValueError(f"Invalid receipt kind {kind!r}; expected core kind or 'x-*' vendor namespace")
+    prefix = kind[0] if kind in ("quorum", "oracle", "tool", "handoff") else "x"
+    rid = str(receipt_id or f"{prefix}_{secrets.token_hex(8)}").strip()
+    ts = str(recorded_utc or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")).strip()
+
+    subj_list: list[dict[str, str]] = []
+    if subject:
+        for item in subject:
+            subj_list.append({"path": str(item["path"]), "sha256": str(item["sha256"])})
+    if subject_paths:
+        root_p = Path(root).resolve() if root is not None else Path.cwd().resolve()
+        for sp in subject_paths:
+            sp_p = Path(sp)
+            if sp_p.is_absolute():
+                resolved = sp_p.resolve()
+                try:
+                    rel_str = resolved.relative_to(root_p).as_posix()
+                except ValueError as exc:
+                    raise ValueError(f"Subject file {sp_p} is outside root {root_p}") from exc
+            else:
+                resolved = _resolve_safe_subject_path(str(sp), root_p)
+                rel_str = resolved.relative_to(root_p).as_posix()
+            if not resolved.is_file():
+                raise FileNotFoundError(f"Subject file not found: {resolved}")
+            subj_list.append({"path": rel_str, "sha256": _sha256_file(resolved)})
+
+    rec: dict[str, Any] = {
+        "schema_version": 1,
+        "receipt_id": rid,
+        "kind": kind,
+        "recorded_utc": ts,
+        "producer": {
+            "id": str(producer_id or "").strip(),
+            "version": str(producer_version or __version__).strip(),
+            "transport": str(transport or "").strip(),
+        },
+    }
+    if assertion_type:
+        rec["assertion_type"] = str(assertion_type).strip()
+    if subj_list:
+        rec["subject"] = subj_list
+    if source_ref is not None:
+        rec["source_ref"] = dict(source_ref)
+    if quorum is not None:
+        rec["quorum"] = dict(quorum)
+    if models is not None:
+        rec["models"] = list(models)
+        if independence is None:
+            rec["independence"] = compute_independence(rec["models"])
+    if independence is not None:
+        rec["independence"] = dict(independence)
+    if traceparent:
+        rec["trace"] = {"traceparent": str(traceparent).strip()}
+    if extra:
+        reserved = {
+            "schema_version", "receipt_id", "kind", "recorded_utc", "producer",
+            "assertion_type", "subject", "source_ref", "quorum", "models",
+            "independence", "trace", "digest_sha256",
+        }
+        for k, v in extra.items():
+            if k in reserved:
+                raise ValueError(f"extra may not override reserved receipt/v1 field {k!r}")
+            rec[k] = v
+
+    try:
+        canon_bytes = canonical_receipt_bytes(rec)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Receipt is not canonically JSON-serializable: {exc}") from exc
+
+    if include_digest:
+        rec["digest_sha256"] = hashlib.sha256(canon_bytes).hexdigest()
+
+    errs = validate_receipt_v1(rec)
+    if errs:
+        raise ValueError(f"Invalid receipt/v1: {'; '.join(errs)}")
+    if isinstance(rec.get("models"), list) and rec["models"] and isinstance(rec.get("independence"), dict):
+        sp = rec["independence"].get("shared_prefix", True)
+        recomp = compute_independence(rec["models"], shared_prefix=bool(sp))
+        for k in ("families", "providers", "effective_n"):
+            if k in rec["independence"] and rec["independence"][k] != recomp[k]:
+                raise ValueError(
+                    f"Inconsistent independence.{k}: declared={rec['independence'][k]} != computed={recomp[k]}"
+                )
+
+    if out_jsonl is not None:
+        out_p = Path(os.path.expanduser(str(out_jsonl)))
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        line = (
+            json.dumps(rec, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False) + "\n"
+        ).encode("utf-8")
+        fd = os.open(str(out_p), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "ab") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                fh.write(line)
+                fh.flush()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        try:
+            os.chmod(out_p, 0o600)
+        except OSError:
+            pass
+    return rec
+
+
+def verify_receipt(
+    receipt: dict[str, Any],
+    *,
+    root: str | Path | None = None,
+    check_subjects: bool = False,
+    require_digest: bool = False,
+    expected_kind: str | None = None,
+    min_families: int = 0,
+) -> dict[str, Any]:
+    """Offline fail-closed verifier for any `receipt/v1` provenance envelope.
+
+    Checks schema validity, canonical `digest_sha256` integrity (catching field tampering),
+    quorum/independence consistency, and optionally on-disk `subject[].sha256` hashes.
+    Returns `{"ok": bool, "issues": list[str], "canonical_sha256": str}`.
+    """
+    issues = list(validate_receipt_v1(receipt))
+    canonical_sha = ""
+    if isinstance(receipt, dict):
+        try:
+            canonical_sha = hashlib.sha256(canonical_receipt_bytes(receipt)).hexdigest()
+        except Exception as exc:
+            issues.append(f"non_canonical_json:{exc}")
+
+    if expected_kind is not None and isinstance(receipt, dict) and receipt.get("kind") != expected_kind:
+        issues.append(f"wrong_kind:expected={expected_kind!r},got={receipt.get('kind')!r}")
+
+    if isinstance(receipt, dict):
+        decl_digest = receipt.get("digest_sha256")
+        if decl_digest is not None:
+            if canonical_sha and decl_digest != canonical_sha:
+                issues.append("digest_mismatch:receipt payload was modified after emission")
+        elif require_digest:
+            issues.append("missing_digest_sha256")
+
+        q = receipt.get("quorum")
+        if isinstance(q, dict):
+            if q.get("quorum_met") is not True:
+                issues.append(f"quorum_not_met:{q.get('status', 'INCONCLUSIVE')}")
+        elif receipt.get("kind") == "quorum":
+            issues.append("missing_quorum_block")
+
+        models = receipt.get("models")
+        if isinstance(models, list) and models:
+            decl_ind = receipt.get("independence")
+            sp = bool(decl_ind.get("shared_prefix", True)) if isinstance(decl_ind, dict) else True
+            recomputed = compute_independence(models, shared_prefix=sp)
+            if isinstance(decl_ind, dict):
+                for key in ("families", "providers", "effective_n"):
+                    if key in decl_ind and decl_ind[key] != recomputed[key]:
+                        issues.append(
+                            f"independence_mismatch:{key}:declared={decl_ind[key]}!=recomputed={recomputed[key]}"
+                        )
+            if min_families > 0 and int(recomputed["families"]) < min_families:
+                issues.append(f"insufficient_families:{recomputed['families']}<{min_families}")
+        elif min_families > 0:
+            issues.append("missing_models_for_min_families")
+
+        if check_subjects:
+            subj = receipt.get("subject")
+            if not isinstance(subj, list) or not subj:
+                issues.append("missing_subjects_for_check")
+            else:
+                root_p = Path(root).resolve() if root is not None else Path.cwd().resolve()
+                for idx, item in enumerate(subj):
+                    if not isinstance(item, dict):
+                        continue
+                    spath = str(item.get("path") or "")
+                    want = str(item.get("sha256") or "")
+                    try:
+                        resolved = _resolve_safe_subject_path(spath, root_p)
+                    except ValueError as exc:
+                        issues.append(f"subject[{idx}]:{exc}")
+                        continue
+                    if not resolved.is_file():
+                        issues.append(f"subject[{idx}]:missing:{spath}")
+                        continue
+                    got = _sha256_file(resolved)
+                    if got != want:
+                        issues.append(f"subject[{idx}]:sha256_mismatch:{spath}")
+
+    return {
+        "ok": len(issues) == 0,
+        "issues": issues,
+        "canonical_sha256": canonical_sha,
+    }
 
 
 def compute_independence(

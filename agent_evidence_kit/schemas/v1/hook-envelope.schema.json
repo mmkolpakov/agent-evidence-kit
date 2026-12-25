@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mmkolpakov/agent-evidence-kit/schemas/v1/hook-envelope.schema.json",
+  "title": "Universal Harness Hook Envelope v1",
+  "description": "Stateless stdin/stdout JSON contract bridging native lifecycle hooks across Claude Code, Codex CLI, OpenCode, and future harnesses.",
+  "type": "object",
+  "required": ["event"],
+  "properties": {
+    "schema": { "type": "string", "default": "aek.hook/v1" },
+    "event": {
+      "type": "string",
+      "enum": ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"]
+    },
+    "harness": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "cwd": { "type": "string" },
+    "session_id": { "type": "string" },
+    "tool_name": { "type": "string" },
+    "tool_input": { "type": "object" },
+    "prompt": { "type": "string" },
+    "traceparent": { "type": "string" }
+  },
+  "additionalProperties": true
+}

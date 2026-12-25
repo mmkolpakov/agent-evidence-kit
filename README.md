@@ -42,7 +42,7 @@ flowchart TB
 - `skills/agent-evidence/SKILL.md` — portable `agentskills.io` skill for Claude Code, Codex CLI, Antigravity, OpenCode, or Cursor.
 - `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI, OpenCode).
 - `examples/skip-ledger.example.json` — starter fail-closed skip ledger for explicit waived checks.
-- `examples/command-policy.example.json` — optional data-driven `PreToolUse` command policy (`aek guard --dry-run "<cmd>"`).
+- `examples/command-policy.example.json` — optional advisory `PreToolUse` command policy linter (`aek guard --dry-run "<cmd>"`; NOT an OS sandbox).
 - `examples/recipes/independent-auditor-and-blind-qa.md` — reusable Independent Auditor & Blind Consumer QA protocol.
 - `examples/ci/evidence-gate.yml` — copy-paste GitHub Actions gate publishing SARIF + in-toto attestations.
 
@@ -57,6 +57,32 @@ flowchart TB
 - `aek notice post|list` & `aek brief` — cross-session notice board and bounded subagent inheritance briefs.
 - `aek hook --event UserPromptSubmit|PreToolUse|PostToolUse|Stop|SessionStart` — stateless stdin/stdout JSON hook responder (`exit 0` or `exit 2`).
 - `aek validate <file.json|jsonl>` — validate artifacts offline against `schemas/v1/`.
+
+## Python Library API (`pip install`)
+
+`agent-evidence-kit` can also be imported directly as a zero-dependency MIT provenance library (with `schemas/v1/*.json` bundled inside the package wheel):
+
+```python
+from agent_evidence_kit import emit_receipt, verify_receipt, load_schema
+
+rec = emit_receipt(
+    kind="x-demo.simulation",
+    assertion_type="demo.solver-dossier/v1",
+    producer_id="demo-compute",
+    subject_paths=["input.step", "result.json"],
+    root=".",
+    source_ref={"system": "worm-audit", "record_hash": "a" * 64, "offset": 42},
+    out_jsonl=".agent/receipts/demo.jsonl",
+)
+verdict = verify_receipt(rec, root=".", check_subjects=True, require_digest=True)
+assert verdict["ok"]
+schema = load_schema("receipt")
+```
+
+## Security Boundaries
+
+- **`receipt/v1` is a provenance/attestation envelope**, not a replacement for an authoritative WORM audit log (use `source_ref` to link an exported receipt back to an external WORM record hash and offset).
+- **`aek guard` (`agent_evidence_kit.guard`) is an advisory pre-execution policy linter**, intentionally kept outside the root provenance API (`agent_evidence_kit.__all__`). It is **not** an OS sandbox or security isolation boundary; enforce OS-level isolation (containers, read-only rootfs, non-root UID, seccomp/AppArmor, cgroups, egress-deny) for untrusted code or solver execution.
 
 ## OpenTelemetry GenAI (`gen_ai.*`)
 

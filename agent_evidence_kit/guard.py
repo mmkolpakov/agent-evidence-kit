@@ -1,10 +1,13 @@
-"""Opt-in, data-driven PreToolUse command policy guard (`aek guard`, `aek hook --event PreToolUse`).
+"""ADVISORY opt-in PreToolUse command policy linter (`aek guard`, `aek hook --event PreToolUse`).
 
 Evaluates shell commands before execution against a user-authored JSON policy file
 (`~/.config/agent/command-policy.json` or `$AEK_COMMAND_POLICY`):
   - No policy file or `enabled: false` -> fail-open no-op (`allow`, exit 0).
   - Never executes shell code, makes no network calls, and never echoes secret values.
-  - Designed as a deterministic pre-execution guardrail (not a full OS sandbox).
+  - SECURITY BOUNDARY WARNING: This is strictly an advisory pre-execution linter for
+    developer workstations — NOT an OS sandbox or security isolation boundary. For server
+    or untrusted code/solver execution, enforce OS-level isolation (containers, read-only
+    rootfs, non-root UID, seccomp/AppArmor, cgroups, and egress-deny networking).
 """
 
 from __future__ import annotations

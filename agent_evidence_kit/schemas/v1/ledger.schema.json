@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mmkolpakov/agent-evidence-kit/schemas/v1/ledger.schema.json",
+  "title": "Agent Evidence Claim Ledger & Invariants v1",
+  "description": "Content-addressed epistemic claim ledger (PROVEN/TESTED/VERIFIED/OBSERVED/REFUTED) with transitive depends_on invalidation, synthetic/stale_cache caps, and NEVER/MUST invariants.",
+  "type": "object",
+  "required": ["schema_version", "entries"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "name": { "type": "string" },
+    "updated_utc": { "type": "string" },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "status", "tier", "claim"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "status": { "type": "string", "enum": ["ACTIVE", "REFUTED", "INVALIDATED"] },
+          "tier": { "type": "string", "enum": ["OBSERVED", "VERIFIED", "TESTED", "PROVEN"] },
+          "source": { "type": "string", "enum": ["oracle", "human", "synthetic_audience", "stale_cache"] },
+          "scope": { "type": "string", "enum": ["author_internal", "world_grounding"] },
+          "claim": { "type": "string", "minLength": 8 },
+          "evidence": { "type": "string" },
+          "depends_on": { "type": "array", "items": { "type": "string" } },
+          "promoted_from": { "type": "string" },
+          "reason": { "type": "string" },
+          "oracle_hash": { "type": "string" },
+          "created_utc": { "type": "string" },
+          "updated_utc": { "type": "string" }
+        }
+      }
+    },
+    "invariants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind", "rule", "authority", "scope", "active"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "kind": { "type": "string", "enum": ["NEVER", "MUST"] },
+          "rule": { "type": "string", "minLength": 4 },
+          "authority": { "type": "string", "enum": ["human", "oracle", "agent"] },
+          "claimed_authority": { "type": "string", "enum": ["human", "oracle", "agent"] },
+          "scope": { "type": "string", "minLength": 1 },
+          "active": { "type": "boolean" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}
