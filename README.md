@@ -12,7 +12,7 @@ Coding harnesses (Claude Code, Codex CLI, Antigravity, OpenCode, Cursor) already
 flowchart TB
   subgraph Leaf["agent-evidence-kit (Offline Leaf — Zero Upstream Imports)"]
     S["schemas/v1/ (receipt, ledger, notice, hook-envelope)"]
-    V["aek record/verify/prune-legacy + ledger/pin/notice + stateless hooks + SARIF/in-toto + OTel"]
+    V["aek record/verify/prune-legacy + ledger/pin/notice + stateless hooks + SARIF/in-toto + SSH sign"]
   end
   M["Model / Council Gateways\n(e.g. bifrost-agent-kit, LiteLLM, CI)"] -- "write .agent/receipts/*.jsonl" --> S
   H["Any Coding Harness\n(Claude Code, Codex CLI, Antigravity, OpenCode)"] -- "AGENTS.md + SKILL.md + native hooks" --> V
@@ -42,7 +42,6 @@ flowchart TB
 - `skills/agent-evidence/SKILL.md` — portable `agentskills.io` skill for Claude Code, Codex CLI, Antigravity, OpenCode, or Cursor.
 - `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI, OpenCode).
 - `examples/skip-ledger.example.json` — starter fail-closed skip ledger for explicit waived checks.
-- `examples/command-policy.example.json` — optional advisory `PreToolUse` command policy linter (`aek guard --dry-run "<cmd>"`; NOT an OS sandbox).
 - `examples/recipes/independent-auditor-and-blind-qa.md` — reusable Independent Auditor & Blind Consumer QA protocol.
 - `examples/ci/evidence-gate.yml` — copy-paste GitHub Actions gate publishing SARIF + in-toto attestations.
 
@@ -79,14 +78,11 @@ assert verdict["ok"]
 schema = load_schema("receipt")
 ```
 
-## Security Boundaries
+## Security Boundaries & Companion Tools
 
 - **`receipt/v1` is a provenance/attestation envelope**, not a replacement for an authoritative WORM audit log (use `source_ref` to link an exported receipt back to an external WORM record hash and offset).
-- **`aek guard` (`agent_evidence_kit.guard`) is an advisory pre-execution policy linter**, intentionally kept outside the root provenance API (`agent_evidence_kit.__all__`). It is **not** an OS sandbox or security isolation boundary; enforce OS-level isolation (containers, read-only rootfs, non-root UID, seccomp/AppArmor, cgroups, egress-deny) for untrusted code or solver execution.
-
-## OpenTelemetry GenAI (`gen_ai.*`)
-
-Set `OTEL_EXPORTER_OTLP_ENDPOINT` to emit opt-in OTLP/HTTP JSON spans (`gen_ai.operation.name`, W3C `traceparent` propagation, zero prompt/code payloads).
+- **Pre-execution shell command guards & OS isolation are intentionally out of scope** (removed in `v0.5.0`): pair `aek` with [cc-safety-net](https://github.com/kenryu42/cc-safety-net) for destructive command interception and OS-level sandboxes (containers, read-only rootfs, seccomp/AppArmor, egress-deny) for untrusted execution.
+- **Optional SSH sign-off (`agent_evidence_kit.signing`):** `sign_canonical_payload` / `verify_human_authority` support `ssh-keygen -Y sign|verify` against `AEK_ALLOWED_SIGNERS` for multi-team approval without third-party crypto packages.
 
 ## License & Authors
 

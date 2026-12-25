@@ -2,17 +2,16 @@
 
 Public Python API exposes provenance/attestation primitives (`emit_receipt`, `verify_receipt`,
 `canonical_receipt_bytes`, `load_schema`, `validate_receipt_v1`, `compute_independence`,
-`build_in_toto_statement`, `build_sarif_report`).
+`build_in_toto_statement`, `build_sarif_report`, `canonical_payload_bytes`,
+`sign_canonical_payload`, `verify_human_authority`).
 
-Security boundaries:
+Security boundary:
 - `receipt/v1` is a provenance/attestation envelope, NOT a replacement for a WORM audit log.
-- `agent_evidence_kit.guard` is an advisory pre-execution policy linter kept outside this root
-  namespace — it is NOT an OS sandbox or security isolation boundary.
 """
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .receipts import (
     build_in_toto_statement,
@@ -23,6 +22,11 @@ from .receipts import (
     verify_receipt,
 )
 from .schema import load_schema, validate_receipt_v1
+from .signing import (
+    canonical_payload_bytes,
+    sign_canonical_payload,
+    verify_human_authority,
+)
 
 __all__ = [
     "__version__",
@@ -34,4 +38,7 @@ __all__ = [
     "compute_independence",
     "build_in_toto_statement",
     "build_sarif_report",
+    "canonical_payload_bytes",
+    "sign_canonical_payload",
+    "verify_human_authority",
 ]

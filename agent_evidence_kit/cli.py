@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import sys
-import time
 
 from . import __version__
 from .audit import (
@@ -21,7 +20,6 @@ from .audit import (
     record_audit,
     remove_audit,
 )
-from .guard import evaluate_command, load_command_policy
 from .hooks import DEFAULT_BRIEF_MAX_CHARS, build_brief, handle_hook_envelope
 from .ledger import (
     DEFAULT_SCOPE,
@@ -50,7 +48,6 @@ from .notice import (
     list_notices,
     post_notice,
 )
-from .otel import emit_genai_span
 from .receipts import build_in_toto_statement, build_sarif_report
 from .schema import validate_file
 
@@ -65,7 +62,6 @@ def _split_csv(items: list[str] | None) -> list[str]:
 
 
 def _cmd_record(args: argparse.Namespace) -> int:
-    t0 = time.time_ns()
     rec = record_audit(
         args.name,
         _split_csv(args.inputs),
@@ -87,13 +83,6 @@ def _cmd_record(args: argparse.Namespace) -> int:
         max_input_age_hours=args.max_input_age_hours,
         require_oracle=not args.allow_unverified,
     )
-    emit_genai_span(
-        operation="audit.record",
-        attributes={"aek.audit.name": rec["name"], "aek.audit.verdict": rec["verdict"], "aek.audit.tier": rec["tier"]},
-        start_ns=t0,
-        end_ns=time.time_ns(),
-        status_ok=(rec["verdict"] == "PASS"),
-    )
     if args.json:
         print(json.dumps(rec, indent=2, ensure_ascii=False))
     else:
@@ -106,7 +95,6 @@ def _cmd_record(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
-    t0 = time.time_ns()
     results = check_audits(
         root=args.root,
         audits_path=args.file,
@@ -117,13 +105,6 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     all_ok = bool(results) and all(
         r["status"] == "FRESH" and r["verdict"] == "PASS" and r.get("oracle_verified") and not r.get("issues")
         for r in results
-    )
-    emit_genai_span(
-        operation="audit.verify",
-        attributes={"aek.verify.count": len(results), "aek.verify.all_ok": all_ok},
-        start_ns=t0,
-        end_ns=time.time_ns(),
-        status_ok=all_ok,
     )
     if args.json:
         print(json.dumps(results, indent=2, ensure_ascii=False))
@@ -343,7 +324,6 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         ledger_path=args.ledger,
         audits_path=args.audits,
         notices_path=args.notices,
-        policy_path=args.policy,
     )
     if args.format == "plain":
         if resp.get("text"):
@@ -359,19 +339,6 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     else:
         print(json.dumps(resp, ensure_ascii=False))
     return rc
-
-
-def _cmd_guard(args: argparse.Namespace) -> int:
-    policy, err = load_command_policy(args.policy)
-    if err:
-        print(f"Error: {err}", file=sys.stderr)
-        return 2
-    res = evaluate_command(args.command, policy)
-    if args.json:
-        print(json.dumps(res, indent=2, ensure_ascii=False))
-    else:
-        print(f"[{res['decision'].upper()}] {res['reason_code']}" + (f": {res['detail']}" if res["detail"] else ""))
-    return 0 if res["decision"] == "allow" else 2
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -557,18 +524,9 @@ def build_parser() -> argparse.ArgumentParser:
     ph.add_argument("--ledger", default=None)
     ph.add_argument("--audits", default=None)
     ph.add_argument("--notices", default=DEFAULT_NOTICES_PATH)
-    ph.add_argument("--policy", default=None, help="Optional command-policy.json path for PreToolUse guard.")
     ph.add_argument("--strict-stop", action="store_true", help="Exit 2 on Stop when any audit receipt is not verified FRESH+PASS.")
     ph.add_argument("--format", choices=("json", "claude", "plain"), default="json")
     ph.set_defaults(func=_cmd_hook)
-
-    # guard
-    pg = sub.add_parser("guard", help="Test a shell command against the opt-in PreToolUse command policy (exit 0 allow / 2 deny).")
-    pg.add_argument("command", help="Command string to evaluate (never executed).")
-    pg.add_argument("--policy", default=None, help="Path to command-policy.json (default: ~/.config/agent/command-policy.json).")
-    pg.add_argument("--dry-run", action="store_true", help="Dry-run evaluation (always non-executing; kept for CLI clarity).")
-    pg.add_argument("--json", action="store_true")
-    pg.set_defaults(func=_cmd_guard)
 
     # validate
     pval = sub.add_parser("validate", help="Validate a JSON/JSONL file against schemas/v1/.")

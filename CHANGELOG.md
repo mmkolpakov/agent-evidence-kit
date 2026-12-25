@@ -2,6 +2,11 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.5.0] - 2026-12-26
+
+- **Absorbed SSH signing seam (`agent_evidence_kit/signing.py`):** moved `canonical_payload_bytes`, `sign_canonical_payload`, and `verify_human_authority` (`ssh-keygen -Y sign|verify`, `AEK_ALLOWED_SIGNERS`, namespace `aek`) here so `agent-session-kit` no longer carries any evidence/signing code.
+- **Removed commodity modules (`guard.py`, `otel.py`, `examples/command-policy.example.json`):** removed `aek guard` and `PreToolUse` command-policy linting (superseded by dedicated MIT tools such as `cc-safety-net` + OS sandboxing; `PreToolUse` is now a clean fail-open no-op) and removed unused custom OTLP exporter (`otel.py`), keeping `agent-evidence-kit` strictly focused on offline content-addressed evidence, claim ledger, and provenance.
+
 ## [0.4.0] - 2026-12-25
 
 - **Public Python provenance API (`agent_evidence_kit/__init__.py`, `receipts.py`, `schema.py`):** exported `emit_receipt`, `verify_receipt`, `canonical_receipt_bytes`, `load_schema`, `validate_receipt_v1`, `compute_independence`, `build_in_toto_statement`, and `build_sarif_report` as a clean zero-dependency MIT library API.
