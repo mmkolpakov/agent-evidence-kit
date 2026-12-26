@@ -48,6 +48,7 @@ from .notice import (
     list_notices,
     post_notice,
 )
+from .oracles import capture_command, evaluate_assertions
 from .receipts import build_in_toto_statement, build_sarif_report
 from .schema import validate_file
 
@@ -353,6 +354,52 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_assert(args: argparse.Namespace) -> int:
+    res = evaluate_assertions(
+        args.metrics,
+        args.assertion or [],
+        require_files=args.require_file or [],
+        cwd=args.cwd,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        failed = [c for c in res["checks"] if not c["passed"]]
+        missing = [f for f in res["required_files"] if not f["passed"]]
+        print(
+            f"aek assert: {res['verdict']} "
+            f"(checks={len(res['checks']) - len(failed)}/{len(res['checks'])}, "
+            f"files={len(res['required_files']) - len(missing)}/{len(res['required_files'])})"
+        )
+        for err in res["errors"]:
+            print(f"  ERROR: {err}", file=sys.stderr)
+        for c in failed:
+            print(f"  FAIL check: {c['expr']} (actual={c.get('actual')!r} reason={c.get('reason','')})", file=sys.stderr)
+        for f in missing:
+            print(f"  FAIL file: {f['path']} (exists={f['exists']} bytes={f['bytes']})", file=sys.stderr)
+    return 0 if res["verdict"] == "PASS" else 1
+
+
+def _cmd_capture(args: argparse.Namespace) -> int:
+    res = capture_command(
+        args.command,
+        args.out,
+        cwd=args.cwd,
+        timeout_s=args.timeout,
+        allow_prefixes=args.allow_prefix or [],
+    )
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        print(
+            f"aek capture: {res['verdict']} "
+            f"(exit={res.get('exit_code')} blocked={res.get('blocked')} out={res['out_path']})"
+        )
+        if res.get("reason"):
+            print(f"  REASON: {res['reason']}", file=sys.stderr)
+    return 0 if res["verdict"] == "PASS" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="aek",
@@ -534,6 +581,25 @@ def build_parser() -> argparse.ArgumentParser:
     pval.add_argument("--kind", choices=("auto", "receipt", "ledger", "notice", "hook-envelope"), default="auto")
     pval.add_argument("--json", action="store_true")
     pval.set_defaults(func=_cmd_validate)
+
+    # assert (Default-FAIL numeric/JSON + artifact oracle)
+    passert = sub.add_parser("assert", help="Default-FAIL numeric/JSON assertions and required artifact checks.")
+    passert.add_argument("--metrics", required=True, help="JSON metrics file (e.g. 3D scene physics or UI audit output).")
+    passert.add_argument("--assert", dest="assertion", action="append", default=[], help="Assertion expr like 'pendulums == 3' or 'min_distance >= 0.5'.")
+    passert.add_argument("--require-file", action="append", default=[], help="Required non-empty artifact file path (repeatable).")
+    passert.add_argument("--cwd", default=".")
+    passert.add_argument("--json", action="store_true")
+    passert.set_defaults(func=_cmd_assert)
+
+    # capture (action-boundary guarded command/SSH output capture)
+    pcap = sub.add_parser("capture", help="Run a command under action-boundary checks and capture redacted output to an artifact file.")
+    pcap.add_argument("--cmd", dest="command", required=True, help="Shell/SSH command to execute.")
+    pcap.add_argument("--out", required=True, help="Artifact log file path (mode 0600, redacted).")
+    pcap.add_argument("--cwd", default=".")
+    pcap.add_argument("--timeout", type=int, default=DEFAULT_ORACLE_TIMEOUT_S)
+    pcap.add_argument("--allow-prefix", action="append", default=[], help="Optional action-boundary allowlist prefix (repeatable).")
+    pcap.add_argument("--json", action="store_true")
+    pcap.set_defaults(func=_cmd_capture)
 
     return p
 

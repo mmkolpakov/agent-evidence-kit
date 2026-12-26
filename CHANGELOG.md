@@ -2,6 +2,13 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.6.0] - 2026-12-26
+
+- **Default-FAIL deterministic domain oracles (`agent_evidence_kit/oracles.py`, `aek assert`, `aek capture`):**
+  - Added `evaluate_assertions` / `aek assert` for safe (no-`eval`) numeric, boolean, and string assertions against JSON metrics artifacts (3D physics/geometry invariants, UI checks) plus non-empty required artifact file verification under a strict Default-FAIL contract.
+  - Added `capture_command` / `aek capture` for action-boundary guarded shell/SSH execution that writes redacted `stdout`/`stderr`/`exit_code` into a `0600` artifact file and fails closed on policy blocks, timeouts, or non-zero exit codes.
+  - Exported `evaluate_assertions` and `capture_command` from `agent_evidence_kit.__all__`.
+
 ## [0.5.0] - 2026-12-26
 
 - **Absorbed SSH signing seam (`agent_evidence_kit/signing.py`):** moved `canonical_payload_bytes`, `sign_canonical_payload`, and `verify_human_authority` (`ssh-keygen -Y sign|verify`, `AEK_ALLOWED_SIGNERS`, namespace `aek`) here so `agent-session-kit` no longer carries any evidence/signing code.

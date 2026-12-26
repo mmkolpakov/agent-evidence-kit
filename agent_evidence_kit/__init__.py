@@ -11,8 +11,9 @@ Security boundary:
 
 from __future__ import annotations
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
+from .oracles import capture_command, evaluate_assertions
 from .receipts import (
     build_in_toto_statement,
     build_sarif_report,
@@ -30,6 +31,8 @@ from .signing import (
 
 __all__ = [
     "__version__",
+    "capture_command",
+    "evaluate_assertions",
     "canonical_receipt_bytes",
     "emit_receipt",
     "verify_receipt",

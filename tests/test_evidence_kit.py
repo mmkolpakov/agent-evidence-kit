@@ -555,6 +555,91 @@ class TestAgentEvidenceKit(unittest.TestCase):
             self.assertFalse(trav_res["ok"])
             self.assertTrue(any("escapes root" in i for i in trav_res["issues"]), trav_res)
 
+    def test_default_fail_assertions_and_action_boundary_capture(self) -> None:
+        from agent_evidence_kit import capture_command, evaluate_assertions
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            metrics = root / "scene_metrics.json"
+            metrics.write_text(
+                json.dumps({"scene": {"pendulums": 3, "min_distance": 1.25}, "empty_frame": False}),
+                encoding="utf-8",
+            )
+            render = root / "front.png"
+            render.write_bytes(b"\x89PNG\r\n\x1a\nfake-render")
+
+            # Passing assertions + required non-empty render file
+            ok = evaluate_assertions(
+                metrics,
+                ["scene.pendulums == 3", "scene.min_distance >= 0.5", "empty_frame == false"],
+                require_files=["front.png"],
+                cwd=root,
+            )
+            self.assertEqual(ok["verdict"], "PASS")
+
+            # Failing numeric invariant (e.g. pendulums collapsed to 2) -> FAIL
+            bad = evaluate_assertions(
+                metrics,
+                ["scene.pendulums == 4"],
+                require_files=["front.png"],
+                cwd=root,
+            )
+            self.assertEqual(bad["verdict"], "FAIL")
+
+            # Empty required artifact -> Default-FAIL
+            empty_png = root / "empty.png"
+            empty_png.write_bytes(b"")
+            bad_file = evaluate_assertions(
+                metrics,
+                ["scene.pendulums == 3"],
+                require_files=["empty.png"],
+                cwd=root,
+            )
+            self.assertEqual(bad_file["verdict"], "FAIL")
+
+            # Zero assertions & zero files -> Default-FAIL
+            self.assertEqual(evaluate_assertions(metrics, [], cwd=root)["verdict"], "FAIL")
+
+            # Capture command: succeeds, redacts secrets, writes 0600 log
+            log_path = root / "ssh_diag.log"
+            cap_ok = capture_command(
+                "printf 'uptime ok key=sk-abcdefghijklmnopqrstuvwxyz123456\\n'",
+                log_path,
+                cwd=root,
+                allow_prefixes=["printf "],
+            )
+            self.assertEqual(cap_ok["verdict"], "PASS")
+            self.assertTrue(log_path.is_file())
+            txt = log_path.read_text(encoding="utf-8")
+            self.assertIn("uptime ok", txt)
+            self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz123456", txt)
+
+            # Capture command: blocked by deny pattern or outside allowlist -> Default-FAIL
+            cap_deny = capture_command("rm -rf /tmp/foo && rm -rf /", root / "nope.log", cwd=root)
+            self.assertEqual(cap_deny["verdict"], "FAIL")
+            self.assertTrue(cap_deny["blocked"])
+            cap_allow = capture_command("echo hi", root / "nope2.log", cwd=root, allow_prefixes=["ssh"])
+            self.assertEqual(cap_allow["verdict"], "FAIL")
+            self.assertTrue(cap_allow["blocked"])
+
+            # Disprover regressions: bool/int coercion, NaN rejection, shell metachar bypass, git push -f, path escape, stale PASS overwrite
+            bad_bool = root / "bool_metrics.json"
+            bad_bool.write_text(json.dumps({"pendulums": True}), encoding="utf-8")
+            self.assertEqual(evaluate_assertions(bad_bool, ["pendulums == 1"], cwd=root)["verdict"], "FAIL")
+
+            bad_nan = root / "nan_metrics.json"
+            bad_nan.write_text('{"min_distance": NaN}', encoding="utf-8")
+            self.assertEqual(evaluate_assertions(bad_nan, ["min_distance != 0"], cwd=root)["verdict"], "FAIL")
+
+            self.assertTrue(capture_command("echo ok; id", root / "meta.log", cwd=root, allow_prefixes=["echo"])["blocked"])
+            self.assertTrue(capture_command("git push -f origin main", root / "gf.log", cwd=root)["blocked"])
+            self.assertTrue(capture_command("echo hi", "../escape.log", cwd=root)["blocked"])
+            # Blocked run must overwrite prior PASS log at same path
+            overwrite_log = root / "reuse.log"
+            self.assertEqual(capture_command("echo first", overwrite_log, cwd=root)["verdict"], "PASS")
+            self.assertEqual(capture_command("git reset --hard", overwrite_log, cwd=root)["verdict"], "FAIL")
+            self.assertIn("verdict: FAIL", overwrite_log.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

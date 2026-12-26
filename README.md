@@ -48,6 +48,8 @@ flowchart TB
 ## Core commands
 
 - `aek record <name> --inputs src/** --class code --tier 3 --coverage unit --oracle-cmd "python3 -m unittest"`
+- `aek assert --metrics metrics.json --assert "err <= 1e-6" [--require-file out.bin] [--json]` — Default-FAIL numeric/boolean/string JSON metric assertions (no `eval`, rejects `NaN`/`Infinity` and `bool`/`int` coercion) and non-empty artifact checks.
+- `aek capture --cmd "python3 -V" --out probe.json [--allow-prefix python3] [--json]` — non-shell (`shell=False`) command capture with process-group timeout cleanup, optional `--allow-prefix`, destructive-command refusal, and secret redaction.
 - `aek verify --strict [--max-input-age-hours 24]` — offline SHA-256 freshness, `receipt_id` integrity (`INVALID`), pre-v1.11 detection (`LEGACY`), and snapshot freshness (`STALE-CACHE`).
 - `aek prune-legacy [--dry-run]` — archive legacy pre-v1.11 receipts into append-only `tombstones` in one pass.
 - `aek export --format sarif|in-toto --out report.json` — emit SARIF 2.1.0 or an `in-toto` Statement v1 predicate.
