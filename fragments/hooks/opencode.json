@@ -1,7 +1,0 @@
-{
-  "hooks": {
-    "session.start": "aek hook --event SessionStart --format json",
-    "prompt.submit": "aek hook --event UserPromptSubmit --format json",
-    "session.stop": "aek hook --event Stop --format json"
-  }
-}

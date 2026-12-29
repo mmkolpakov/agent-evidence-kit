@@ -29,7 +29,7 @@ flowchart TB
    - Copy `skills/agent-evidence/SKILL.md` (`agentskills.io`) into your repo's `.agents/skills/agent-evidence/`.
    - Append `fragments/AGENTS.fragment.md` to your `AGENTS.md`.
 3. **Wire native hooks (no dispatcher required):**
-   - Drop the ~20-line snippet from `fragments/hooks/` (`claude-code.json`, `codex-cli.json`, or `opencode.json`) into your harness settings.
+   - Drop the ~20-line snippet from `fragments/hooks/` (`claude-code.json` or `codex-cli.json`) into your harness settings. For OpenCode v2, use `AGENTS.fragment.md` + `skills/agent-evidence/SKILL.md` (or an `.opencode/plugins/` module), as OpenCode v2 does not use a JSON `"hooks"` block in `opencode.json`.
 4. **Enforce offline in GitHub Actions (with SARIF + in-toto Statement v1):**
    ```yaml
    - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.6.0
@@ -40,7 +40,7 @@ flowchart TB
 ## Templates & recipes
 
 - `skills/agent-evidence/SKILL.md` — portable `agentskills.io` skill for Claude Code, Codex CLI, Antigravity, OpenCode, or Cursor.
-- `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI, OpenCode).
+- `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI).
 - `examples/skip-ledger.example.json` — starter fail-closed skip ledger for explicit waived checks.
 - `examples/recipes/independent-auditor-and-blind-qa.md` — reusable Independent Auditor & Blind Consumer QA protocol.
 - `examples/ci/evidence-gate.yml` — copy-paste GitHub Actions gate publishing SARIF + in-toto attestations.
