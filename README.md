@@ -12,7 +12,7 @@ Coding harnesses (Claude Code, Codex CLI, Antigravity, OpenCode, Cursor) already
 flowchart TB
   subgraph Leaf["agent-evidence-kit (Offline Leaf — Zero Upstream Imports)"]
     S["schemas/v1/ (receipt, ledger, notice, hook-envelope)"]
-    V["aek record/verify/prune-legacy + ledger/pin/notice + stateless hooks + SARIF/in-toto + SSH sign"]
+    V["aek record/verify/assert/capture/prune-legacy + ledger/pin/notice + stateless hooks + SARIF/in-toto + SSH sign"]
   end
   M["Model / Council Gateways\n(e.g. bifrost-agent-kit, LiteLLM, CI)"] -- "write .agent/receipts/*.jsonl" --> S
   H["Any Coding Harness\n(Claude Code, Codex CLI, Antigravity, OpenCode)"] -- "AGENTS.md + SKILL.md + native hooks" --> V
@@ -32,7 +32,7 @@ flowchart TB
    - Drop the ~20-line snippet from `fragments/hooks/` (`claude-code.json`, `codex-cli.json`, or `opencode.json`) into your harness settings.
 4. **Enforce offline in GitHub Actions (with SARIF + in-toto Statement v1):**
    ```yaml
-   - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.2.0
+   - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.6.0
      with:
        strict: "true"
    ```
