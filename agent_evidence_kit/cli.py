@@ -12,8 +12,10 @@ from .audit import (
     AUDIT_CLASSES,
     AUDIT_TIERS,
     AUDIT_VERDICTS,
+    DEFAULT_ARCHIVE_REL,
     DEFAULT_AUDITS_REL,
     DEFAULT_ORACLE_TIMEOUT_S,
+    archive_audits,
     check_audits,
     format_audit_report,
     prune_legacy_audits,
@@ -48,7 +50,7 @@ from .notice import (
     list_notices,
     post_notice,
 )
-from .oracles import capture_command, evaluate_assertions
+from .oracles import capture_command, check_diff_guard, evaluate_assertions
 from .receipts import build_in_toto_statement, build_sarif_report
 from .schema import validate_file
 
@@ -96,10 +98,13 @@ def _cmd_record(args: argparse.Namespace) -> int:
 
 
 def _cmd_verify(args: argparse.Namespace) -> int:
+    raw_names = getattr(args, "name", None)
+    names = _split_csv(raw_names) if isinstance(raw_names, list) else ([raw_names] if raw_names else None)
     results = check_audits(
         root=args.root,
         audits_path=args.file,
-        name=getattr(args, "name", None),
+        names=names or None,
+        active_only=bool(getattr(args, "active_only", False)),
         fast_hook=False,
         max_input_age_hours=getattr(args, "max_input_age_hours", None),
     )
@@ -138,6 +143,31 @@ def _cmd_prune_legacy(args: argparse.Namespace) -> int:
     else:
         verb = "Would archive" if args.dry_run else "Archived"
         print(f"{verb} {len(pruned)} LEGACY receipt(s) into tombstones: {', '.join(pruned[:10])}" + ("..." if len(pruned) > 10 else ""))
+    return 0
+
+
+def _cmd_archive(args: argparse.Namespace) -> int:
+    res = archive_audits(
+        root=args.root,
+        audits_path=args.file,
+        archive_path=args.to,
+        stale=bool(args.stale),
+        legacy=bool(args.legacy),
+        reason=args.reason or "",
+        dry_run=bool(args.dry_run),
+    )
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif not res["archived_names"]:
+        print(f"No matching {'/'.join(res['statuses'])} receipts to archive.")
+    else:
+        verb = "Would archive" if res["dry_run"] else "Archived"
+        names = res["archived_names"]
+        print(
+            f"{verb} {res['count']} receipt(s) to {res['archive_path']}: "
+            + ", ".join(names[:10])
+            + ("..." if len(names) > 10 else "")
+        )
     return 0
 
 
@@ -400,6 +430,30 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     return 0 if res["verdict"] == "PASS" else 1
 
 
+def _cmd_diff_guard(args: argparse.Namespace) -> int:
+    res = check_diff_guard(
+        cwd=args.cwd,
+        cached=not bool(args.git_range),
+        git_range=args.git_range,
+        allow_weakening=bool(args.allow_weakening),
+    )
+    if args.json:
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    else:
+        mode_desc = f"range={res['range']}" if res.get("range") else "cached"
+        waived = " [waived via --allow-weakening]" if (res.get("allow_weakening") and res.get("violations")) else ""
+        print(
+            f"aek diff-guard: {res['verdict']} "
+            f"({mode_desc}, files={res.get('files_inspected', 0)}, violations={len(res['violations'])}){waived}"
+        )
+        for err in res.get("errors") or []:
+            print(f"  ERROR: {err}", file=sys.stderr)
+        for v in res.get("violations") or []:
+            stream = sys.stdout if res.get("allow_weakening") else sys.stderr
+            print(f"  [{v['rule']}] {v['detail']}", file=stream)
+    return 0 if res["verdict"] == "PASS" else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="aek",
@@ -437,13 +491,14 @@ def build_parser() -> argparse.ArgumentParser:
         pv = sub.add_parser(alias, help="Verify freshness, integrity, snapshot age, and v1 invariants offline.")
         pv.add_argument("--root", default=".")
         pv.add_argument("--file", default=None)
-        pv.add_argument("--name", default=None)
+        pv.add_argument("--name", action="append", default=None, help="Verify specific audit receipt name(s) (repeatable or comma-separated).")
+        pv.add_argument("--active-only", "--head", dest="active_only", action="store_true", help="Skip historical LEGACY receipts and receipts whose recorded files are all missing.")
         pv.add_argument("--max-input-age-hours", type=float, default=None)
         pv.add_argument("--strict", action="store_true")
         pv.add_argument("--json", action="store_true")
         pv.set_defaults(func=_cmd_verify)
 
-    # remove & prune-legacy
+    # remove, prune-legacy & archive
     prm = sub.add_parser("remove", help="Remove a named audit receipt (records append-only tombstone).")
     prm.add_argument("name")
     prm.add_argument("--root", default=".")
@@ -458,6 +513,17 @@ def build_parser() -> argparse.ArgumentParser:
     ppl.add_argument("--dry-run", action="store_true")
     ppl.add_argument("--json", action="store_true")
     ppl.set_defaults(func=_cmd_prune_legacy)
+
+    par = sub.add_parser("archive", help="Move STALE/LEGACY receipts from active audits JSON into an append-only archive JSON.")
+    par.add_argument("--root", default=".")
+    par.add_argument("--file", default=None, help=f"Active audits file (default: {DEFAULT_AUDITS_REL}).")
+    par.add_argument("--to", default=DEFAULT_ARCHIVE_REL, help=f"Archive JSON destination (default: {DEFAULT_ARCHIVE_REL}).")
+    par.add_argument("--stale", action="store_true", help="Archive STALE receipts.")
+    par.add_argument("--legacy", action="store_true", help="Archive LEGACY receipts.")
+    par.add_argument("--reason", default="")
+    par.add_argument("--dry-run", action="store_true")
+    par.add_argument("--json", action="store_true")
+    par.set_defaults(func=_cmd_archive)
 
     # export (SARIF / in-toto)
     px = sub.add_parser("export", help="Export offline verification results as SARIF 2.1.0 or in-toto Statement v1.")
@@ -600,6 +666,16 @@ def build_parser() -> argparse.ArgumentParser:
     pcap.add_argument("--allow-prefix", action="append", default=[], help="Optional action-boundary allowlist prefix (repeatable).")
     pcap.add_argument("--json", action="store_true")
     pcap.set_defaults(func=_cmd_capture)
+
+    # diff-guard (git diff test/oracle weakening guard)
+    pdg = sub.add_parser("diff-guard", help="Fail if git diff deletes/renames tests or oracles, adds .skip/.only, or causes net assertion loss.")
+    dg_src = pdg.add_mutually_exclusive_group()
+    dg_src.add_argument("--cached", action="store_true", help="Inspect staged diff (default).")
+    dg_src.add_argument("--range", dest="git_range", default=None, help="Inspect git commit range (e.g. HEAD~1..HEAD or main...HEAD).")
+    pdg.add_argument("--allow-weakening", action="store_true", help="Report weakening violations without failing (exit 0).")
+    pdg.add_argument("--cwd", "--root", dest="cwd", default=".")
+    pdg.add_argument("--json", action="store_true")
+    pdg.set_defaults(func=_cmd_diff_guard)
 
     return p
 

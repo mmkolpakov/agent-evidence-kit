@@ -1,4 +1,4 @@
-"""Default-FAIL deterministic domain oracles (`aek assert`, `aek capture`).
+"""Default-FAIL deterministic domain oracles (`aek assert`, `aek capture`, `aek diff-guard`).
 
 Zero-dependency primitives that eliminate human-as-visual-QA and human-as-SSH-terminal:
 - `evaluate_assertions`: safe (no `eval`, rejects NaN/Inf and bool/int coercion)
@@ -7,6 +7,9 @@ Zero-dependency primitives that eliminate human-as-visual-QA and human-as-SSH-te
 - `capture_command`: argv-tokenized (shell=False, no shell-injection bypass)
   action-boundary guarded command/SSH runner with process-group timeout cleanup
   and redacted `0600` artifact capture under Default-FAIL.
+- `check_diff_guard`: inspects git diffs (default `--cached` or `--range`) to block
+  deleted/renamed test or oracle files, newly added `.skip`/`.only`/`xfail`/`@Disabled`/`@Ignore`,
+  and net assertion loss in modified test files.
 """
 
 from __future__ import annotations
@@ -381,4 +384,304 @@ def capture_command(
         "stdout_bytes": len(stdout_s.encode("utf-8")),
         "stderr_bytes": len(stderr_s.encode("utf-8")),
         "captured_at": ts,
+    }
+
+
+_TEST_DIR_NAMES = frozenset({"test", "tests", "__tests__", "spec", "specs", "e2e"})
+_ORACLE_DIR_NAMES = frozenset({"oracle", "oracles"})
+_TEST_FILE_SUFFIX_RE = re.compile(r"(?:_test|\.test|\.spec|_spec)\.[^.]+$", re.IGNORECASE)
+_TEST_CLASS_FILE_RE = re.compile(r"(?:Test|Tests|Spec)\.(?:java|kt|kts|scala|cs|swift)$")
+_HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_WEAKENING_SKIP_RE = re.compile(
+    r"(?:"
+    r"\b(?:it|test|describe)\.skip\b"
+    r"|\b(?:xit|xdescribe|xtest)\b"
+    r"|\.skip\b"
+    r"|\.only\s*\("
+    r"|\bpytest\.mark\.skip(?:if)?\b"
+    r"|\bpytest\.mark\.xfail\b"
+    r"|@Disabled\b"
+    r"|@Ignore\b"
+    r")"
+)
+_ASSERTION_LINE_RE = re.compile(
+    r"(?:expect\s*\(|\bassert\w*|pytest\.raises|\btoThrow|fc\.assert|@given\b)"
+)
+
+
+def _is_test_file(relpath: str) -> bool:
+    norm = str(relpath or "").replace("\\", "/").lstrip("./")
+    if not norm:
+        return False
+    parts = [seg for seg in norm.split("/") if seg]
+    if not parts:
+        return False
+    lower_parts = [seg.lower() for seg in parts]
+    if any(seg in _TEST_DIR_NAMES for seg in lower_parts[:-1]):
+        return True
+    raw_base = parts[-1]
+    base = lower_parts[-1]
+    if base.startswith("test_") or base == "conftest.py":
+        return True
+    if _TEST_FILE_SUFFIX_RE.search(base):
+        return True
+    if _TEST_CLASS_FILE_RE.search(raw_base):
+        return True
+    return False
+
+
+def _is_test_or_oracle_file(relpath: str) -> bool:
+    if _is_test_file(relpath):
+        return True
+    norm = str(relpath or "").replace("\\", "/").lstrip("./")
+    if not norm:
+        return False
+    lower_parts = [seg.lower() for seg in norm.split("/") if seg]
+    if not lower_parts:
+        return False
+    if any(seg in _ORACLE_DIR_NAMES for seg in lower_parts[:-1]):
+        return True
+    if "oracle" in lower_parts[-1]:
+        return True
+    return False
+
+
+def _parse_name_status_z(raw: str) -> list[tuple[str, str, str]]:
+    """Parse `git diff --name-status -M -z` output into `(status, old_path, new_path)` tuples."""
+    if not raw:
+        return []
+    tokens = raw.split("\x00")
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+    entries: list[tuple[str, str, str]] = []
+    i = 0
+    while i < len(tokens):
+        st = tokens[i]
+        if not st:
+            i += 1
+            continue
+        if st[0] in ("R", "C"):
+            if i + 2 >= len(tokens):
+                break
+            entries.append((st, tokens[i + 1], tokens[i + 2]))
+            i += 3
+        else:
+            if i + 1 >= len(tokens):
+                break
+            p = tokens[i + 1]
+            entries.append((st, p, p))
+            i += 2
+    return entries
+
+
+def check_diff_guard(
+    *,
+    cwd: str | Path = ".",
+    cached: bool = True,
+    git_range: str | None = None,
+    allow_weakening: bool = False,
+) -> dict[str, Any]:
+    """Inspect a git diff (default `--cached` or `--range`) for test/oracle weakening.
+
+    Fails closed (`verdict == "FAIL"`) unless `allow_weakening=True` if:
+    - any test/spec/oracle file is deleted (`D`) or renamed (`R`),
+    - any newly added line in a test file introduces `.skip`, `it.skip`, `test.skip`,
+      `describe.skip`, `xit`, `.only(`, `pytest.mark.skip`, `pytest.mark.xfail`,
+      `@Disabled`, or `@Ignore`,
+    - any modified test file suffers a net assertion loss (removed assertion lines > added).
+    """
+    root = Path(cwd).resolve()
+    mode = "range" if git_range else "cached"
+    errors: list[str] = []
+    violations: list[dict[str, Any]] = []
+
+    range_s = str(git_range or "").strip()
+    if range_s:
+        if range_s.startswith("-") or "\x00" in range_s:
+            errors.append(f"invalid git range: {range_s!r}")
+            return {
+                "verdict": "FAIL",
+                "mode": mode,
+                "range": range_s,
+                "allow_weakening": allow_weakening,
+                "violations": [],
+                "errors": errors,
+                "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            }
+        status_cmd = ["git", "-c", "core.quotepath=false", "-c", "diff.noprefix=false", "diff", "--name-status", "-M", "-z", range_s, "--"]
+        patch_cmd = ["git", "-c", "core.quotepath=false", "-c", "diff.noprefix=false", "diff", "-U0", "--no-color", "--no-ext-diff", range_s, "--"]
+    else:
+        status_cmd = ["git", "-c", "core.quotepath=false", "-c", "diff.noprefix=false", "diff", "--cached", "--name-status", "-M", "-z"]
+        patch_cmd = ["git", "-c", "core.quotepath=false", "-c", "diff.noprefix=false", "diff", "--cached", "-U0", "--no-color", "--no-ext-diff"]
+
+    try:
+        st_proc = subprocess.run(
+            status_cmd,
+            cwd=str(root),
+            shell=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError as exc:
+        errors.append(f"failed to execute git: {exc}")
+        return {
+            "verdict": "FAIL",
+            "mode": mode,
+            "range": range_s or None,
+            "allow_weakening": allow_weakening,
+            "violations": [],
+            "errors": errors,
+            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        }
+
+    if st_proc.returncode != 0:
+        err_msg = (st_proc.stderr or "").strip() or f"git diff --name-status exited {st_proc.returncode}"
+        errors.append(err_msg)
+        return {
+            "verdict": "FAIL",
+            "mode": mode,
+            "range": range_s or None,
+            "allow_weakening": allow_weakening,
+            "violations": [],
+            "errors": errors,
+            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        }
+
+    try:
+        patch_proc = subprocess.run(
+            patch_cmd,
+            cwd=str(root),
+            shell=False,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError as exc:
+        errors.append(f"failed to execute git diff: {exc}")
+        return {
+            "verdict": "FAIL",
+            "mode": mode,
+            "range": range_s or None,
+            "allow_weakening": allow_weakening,
+            "violations": [],
+            "errors": errors,
+            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        }
+
+    if patch_proc.returncode != 0:
+        err_msg = (patch_proc.stderr or "").strip() or f"git diff exited {patch_proc.returncode}"
+        errors.append(err_msg)
+        return {
+            "verdict": "FAIL",
+            "mode": mode,
+            "range": range_s or None,
+            "allow_weakening": allow_weakening,
+            "violations": [],
+            "errors": errors,
+            "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        }
+
+    name_status = _parse_name_status_z(st_proc.stdout or "")
+    modified_files: set[str] = set()
+    for st, old_path, new_path in name_status:
+        if st == "D" and _is_test_or_oracle_file(old_path):
+            violations.append({
+                "rule": "deleted_test_or_oracle",
+                "file": old_path,
+                "detail": f"Deleted test/oracle file: {old_path}",
+            })
+        elif st.startswith("R") and _is_test_or_oracle_file(old_path):
+            violations.append({
+                "rule": "renamed_test_or_oracle",
+                "file": old_path,
+                "new_file": new_path,
+                "detail": f"Renamed test/oracle file: {old_path} -> {new_path}",
+            })
+        elif st == "M":
+            modified_files.add(new_path)
+
+    cur_file: str | None = None
+    in_hunk = False
+    cur_line = 0
+    added_assertions: dict[str, int] = {}
+    removed_assertions: dict[str, int] = {}
+
+    for line in (patch_proc.stdout or "").splitlines():
+        if line.startswith("diff --git "):
+            cur_file = None
+            in_hunk = False
+            continue
+        if line.startswith("+++ "):
+            target = line[4:]
+            if target == "/dev/null":
+                cur_file = None
+            elif target.startswith("b/"):
+                cur_file = target[2:]
+            else:
+                cur_file = target
+            in_hunk = False
+            continue
+        if line.startswith("--- "):
+            continue
+        if line.startswith("@@ "):
+            m_hunk = _HUNK_HEADER_RE.match(line)
+            cur_line = int(m_hunk.group(1)) if m_hunk else 0
+            in_hunk = True
+            continue
+        if not in_hunk or not cur_file:
+            continue
+        if not _is_test_file(cur_file):
+            if line.startswith("+") or line.startswith(" "):
+                cur_line += 1
+            continue
+
+        if line.startswith("+"):
+            content = line[1:]
+            m_skip = _WEAKENING_SKIP_RE.search(content)
+            if m_skip:
+                violations.append({
+                    "rule": "test_skip_or_only",
+                    "file": cur_file,
+                    "line": cur_line,
+                    "match": m_skip.group(0),
+                    "detail": f"Introduced test weakening {m_skip.group(0)!r} in {cur_file}:{cur_line}",
+                })
+            if _ASSERTION_LINE_RE.search(content):
+                added_assertions[cur_file] = added_assertions.get(cur_file, 0) + 1
+            cur_line += 1
+        elif line.startswith("-"):
+            content = line[1:]
+            if _ASSERTION_LINE_RE.search(content):
+                removed_assertions[cur_file] = removed_assertions.get(cur_file, 0) + 1
+        elif line.startswith(" "):
+            cur_line += 1
+
+    for fpath in sorted(modified_files):
+        if not _is_test_file(fpath):
+            continue
+        rem = removed_assertions.get(fpath, 0)
+        add = added_assertions.get(fpath, 0)
+        if rem > add:
+            violations.append({
+                "rule": "net_assertion_loss",
+                "file": fpath,
+                "removed": rem,
+                "added": add,
+                "net_delta": add - rem,
+                "detail": f"Net assertion loss in {fpath}: -{rem} removed vs +{add} added",
+            })
+
+    verdict = "PASS" if (not errors and (not violations or allow_weakening)) else "FAIL"
+    return {
+        "verdict": verdict,
+        "mode": mode,
+        "range": range_s or None,
+        "allow_weakening": allow_weakening,
+        "files_inspected": len(name_status),
+        "violations": violations,
+        "errors": errors,
+        "checked_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
     }

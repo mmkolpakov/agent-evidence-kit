@@ -1,0 +1,29 @@
+# Lefthook pre-commit template for agent-evidence-kit (`aek`).
+# Copy to `lefthook.yml` at your repository root and run `lefthook install`.
+# Requires `aek` on PATH (`uv tool install agent-evidence-kit` or `pip install agent-evidence-kit`).
+
+pre-commit:
+  parallel: true
+  commands:
+    aek-diff-guard:
+      run: aek diff-guard --cached
+      fail_text: "Blocked: staged diff weakens tests/oracles (deleted/renamed test, .skip/.only, or net assertion loss). Run `aek diff-guard --cached` to inspect."
+
+    block-tmp-files:
+      run: |
+        bad=$(git diff --cached --name-only --diff-filter=ACMR | grep -E '(^|/)\.tmp-' || true)
+        if [ -n "$bad" ]; then
+          echo "Blocked: refusing to commit temporary .tmp-* files:" >&2
+          echo "$bad" >&2
+          exit 1
+        fi
+      fail_text: "Unstage temporary `.tmp-*` files before committing."
+
+    block-direct-main:
+      run: |
+        branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+        if [ "$branch" = "main" ] || [ "$branch" = "master" ]; then
+          echo "Blocked: direct commits to '$branch' are disabled. Create a feature branch instead." >&2
+          exit 1
+        fi
+      fail_text: "Switch off `main`/`master` before committing."

@@ -36,6 +36,7 @@ from .redact import redact_text
 
 AUDIT_SCHEMA_VERSION = 1
 DEFAULT_AUDITS_REL = ".ai/audits.json"
+DEFAULT_ARCHIVE_REL = ".ai/audits-archive.json"
 AUDIT_TIERS = (1, 2, 3)
 AUDIT_CLASSES = ("code", "design", "ops")
 AUDIT_VERDICTS = ("PASS", "FAIL", "DEFER", "UNVERIFIED")
@@ -45,26 +46,71 @@ MAX_COVERAGE_AXES = 24
 _DOC_EXTS = frozenset({".md", ".markdown", ".txt", ".rst", ".adoc"})
 _INLINE_EVAL_BINS = frozenset({"python", "python3", "node", "sh", "bash", "zsh", "dash", "perl", "ruby"})
 _TRIVIAL_NOOP_BINS = frozenset({"true", "echo", "printf", ":"})
+_TRIVIAL_PYTHON_MODULES = frozenset({"this", "antigravity"})
 _CMD_WRAPPERS = frozenset({"env", "command", "nohup", "nice", "time", "timeout"})
+_PY_RUN_WRAPPERS = frozenset({"uv", "poetry", "pipenv", "pdm"})
+_EXEC_WRAPPERS = frozenset({"npx", "pnpx", "bunx"})
+_PKG_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_TYPECHECK_BINS = frozenset({"tsc", "mypy", "pyright", "basedpyright", "vue-tsc", "svelte-check", "typecheck"})
+_TYPECHECK_SCRIPTS = frozenset({
+    "typecheck",
+    "type-check",
+    "type_check",
+    "check-types",
+    "check:types",
+    "tsc",
+    "mypy",
+    "pyright",
+    "basedpyright",
+})
+_TYPECHECK_SCRIPT_PREFIXES = ("typecheck:", "type-check:", "type_check:", "check-types:", "check:types:")
+_RUNTIME_TEST_COVERAGE_AXES = frozenset({
+    "e2e",
+    "render",
+    "audio",
+    "integration",
+    "playwright",
+    "vitest",
+    "pytest",
+    "unit",
+    "unittest",
+    "jest",
+    "cypress",
+    "runtime",
+    "functional",
+    "smoke",
+    "browser",
+    "ui",
+    "visual",
+    "physics",
+    "perf",
+    "benchmark",
+    "fuzz",
+    "property",
+    "test",
+    "tests",
+})
 _SHELL_OPS = frozenset({"&&", "||", ";", "|"})
 
 
-def _is_inline_eval_cmd(cmd: str, root_p: Path) -> bool:
-    """Fail-closed check for inline/self-attested interpreter or trivial no-op commands on doc-only inputs.
+def _norm_bin_name(tok: str) -> str:
+    base = os.path.basename(tok).lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        if base.endswith(ext) and len(base) > len(ext):
+            base = base[: -len(ext)]
+            break
+    if base.startswith("python3.") or base.startswith("python2."):
+        return "python3"
+    return base
 
-    Inspects every command segment (split on shell operators `&&`, `||`, `;`, `|`):
-    - Trivial no-op binaries (`true`, `echo`, `printf`, `:`) fail closed (`True`).
-    - Known interpreters (`python*`, `node`, `sh`, `bash`, `zsh`, `dash`, `perl`, `ruby`) return `False`
-      ONLY when zero eval/stdin flags appear before `--` AND a regular script file inside `root_p` is passed.
-    """
+
+def _split_cmd_segments(cmd: str) -> list[list[str]] | None:
     try:
         tokens = shlex.split(str(cmd or "").strip())
     except ValueError:
-        return True
+        return None
     if not tokens:
-        return False
-
-    # Split into segments on shell control operators so compound strings never hide an inline segment
+        return []
     segments: list[list[str]] = []
     cur: list[str] = []
     for tok in tokens:
@@ -76,6 +122,62 @@ def _is_inline_eval_cmd(cmd: str, root_p: Path) -> bool:
             cur.append(tok)
     if cur:
         segments.append(cur)
+    return segments
+
+
+def _unwrap_segment_prefix(argv: list[str]) -> tuple[list[str], bool]:
+    """Strip leading env assignments and benign command wrappers.
+
+    Returns `(remaining_argv, unsafe_wrapper)` where `unsafe_wrapper=True` signals
+    constructs like `env -S` that can conceal inline commands.
+    """
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if "=" in tok and not tok.startswith("-") and tok.split("=", 1)[0].replace("_", "").isalnum():
+            idx += 1
+            continue
+        base = _norm_bin_name(tok)
+        if base in _CMD_WRAPPERS:
+            idx += 1
+            while idx < len(argv) and argv[idx].startswith("-"):
+                opt = argv[idx]
+                idx += 1
+                if base == "env" and (opt in ("-S", "--split-string") or opt.startswith("-S")):
+                    return [], True
+                if base == "env" and opt in ("-u", "--unset", "-C", "--chdir") and idx < len(argv):
+                    idx += 1
+                elif base in ("nice", "timeout") and opt in ("-n", "-s", "-k", "--signal", "--kill-after") and idx < len(argv):
+                    idx += 1
+            if base == "timeout" and idx < len(argv) and not argv[idx].startswith("-"):
+                idx += 1
+            continue
+        if base in _PY_RUN_WRAPPERS and idx + 1 < len(argv) and argv[idx + 1] == "run":
+            idx += 2
+            while idx < len(argv) and argv[idx].startswith("-"):
+                opt = argv[idx]
+                idx += 1
+                if opt == "--":
+                    break
+                if opt in ("-p", "--python", "--with", "--directory", "--project", "--extra", "--group", "--env-file", "-C") and idx < len(argv):
+                    idx += 1
+            continue
+        break
+    return argv[idx:], False
+
+
+def _is_inline_eval_cmd(cmd: str, root_p: Path, *, check_script_exists: bool = True) -> bool:
+    """Fail-closed check for inline/self-attested interpreter or trivial no-op commands.
+
+    Inspects every command segment (split on shell operators `&&`, `||`, `;`, `|`):
+    - Trivial no-op binaries (`true`, `echo`, `printf`, `:`) fail closed (`True`).
+    - Known interpreters (`python*`, `node`, `sh`, `bash`, `zsh`, `dash`, `perl`, `ruby`) return `False`
+      ONLY when zero eval/stdin flags appear before `--` AND a valid target is passed
+      (a regular script file inside `root_p`, `python -m <module>`, or `node --test`).
+    """
+    segments = _split_cmd_segments(cmd)
+    if segments is None:
+        return True
     if not segments:
         return False
 
@@ -84,6 +186,8 @@ def _is_inline_eval_cmd(cmd: str, root_p: Path) -> bool:
     def _is_repo_script(tok: str) -> bool:
         if not tok or tok.startswith("-"):
             return False
+        if not check_script_exists:
+            return True
         p = Path(os.path.expanduser(tok))
         cand = p if p.is_absolute() else (root_res / p)
         try:
@@ -92,34 +196,13 @@ def _is_inline_eval_cmd(cmd: str, root_p: Path) -> bool:
         except OSError:
             return False
 
-    for argv in segments:
-        idx = 0
-        while idx < len(argv):
-            tok = argv[idx]
-            if "=" in tok and not tok.startswith("-") and tok.split("=", 1)[0].replace("_", "").isalnum():
-                idx += 1
-                continue
-            base = os.path.basename(tok).lower()
-            if base in _CMD_WRAPPERS:
-                idx += 1
-                while idx < len(argv) and argv[idx].startswith("-"):
-                    opt = argv[idx]
-                    idx += 1
-                    if base == "env" and (opt in ("-S", "--split-string") or opt.startswith("-S")):
-                        return True
-                    if base == "env" and opt in ("-u", "--unset", "-C", "--chdir") and idx < len(argv):
-                        idx += 1
-                    elif base in ("nice", "timeout") and opt in ("-n", "-s", "-k", "--signal", "--kill-after") and idx < len(argv):
-                        idx += 1
-                if base == "timeout" and idx < len(argv) and not argv[idx].startswith("-"):
-                    idx += 1
-                continue
-            break
-        if idx >= len(argv):
+    for raw_argv in segments:
+        argv, unsafe = _unwrap_segment_prefix(raw_argv)
+        if unsafe:
+            return True
+        if not argv:
             continue
-        base = os.path.basename(argv[idx]).lower()
-        if base.startswith("python3.") or base.startswith("python2."):
-            base = "python3"
+        base = _norm_bin_name(argv[0])
         if base in _TRIVIAL_NOOP_BINS:
             return True
         if base not in _INLINE_EVAL_BINS:
@@ -137,19 +220,162 @@ def _is_inline_eval_cmd(cmd: str, root_p: Path) -> bool:
             return False
 
         after_dd = False
-        has_repo_script = False
-        for tok in argv[idx + 1 :]:
+        has_valid_target = False
+        j = 1
+        while j < len(argv):
+            tok = argv[j]
             if not after_dd:
                 if tok == "--":
                     after_dd = True
+                    j += 1
                     continue
                 if _is_eval_flag(tok):
                     return True
+                if base in ("python", "python3"):
+                    if tok == "-m":
+                        mod = argv[j + 1] if (j + 1) < len(argv) else ""
+                        if not mod or mod.startswith("-") or mod.lower() in _TRIVIAL_PYTHON_MODULES:
+                            return True
+                        has_valid_target = True
+                        break
+                    if tok.startswith("-m") and not tok.startswith("--"):
+                        mod = tok[2:]
+                        if not mod or mod.startswith("-") or mod.lower() in _TRIVIAL_PYTHON_MODULES:
+                            return True
+                        has_valid_target = True
+                        break
+                    if tok in ("-W", "-X", "-Q", "--check-hash-based-pycs"):
+                        j += 2
+                        continue
+                if base == "node" and tok == "--test":
+                    has_valid_target = True
+                    j += 1
+                    continue
                 if tok.startswith("-"):
+                    j += 1
                     continue
             if _is_repo_script(tok):
-                has_repo_script = True
-        if not has_repo_script:
+                has_valid_target = True
+                break
+            # First non-option positional argument is the script target; if invalid, reject.
+            if not has_valid_target:
+                return True
+            break
+        if not has_valid_target:
+            return True
+    return False
+
+
+def _is_typecheck_script_name(name: str) -> bool:
+    s = str(name or "").strip().lower()
+    if not s:
+        return False
+    return s in _TYPECHECK_SCRIPTS or s.startswith(_TYPECHECK_SCRIPT_PREFIXES)
+
+
+def _is_bare_typecheck_segment(raw_argv: list[str]) -> bool:
+    argv, unsafe = _unwrap_segment_prefix(raw_argv)
+    if unsafe or not argv:
+        return False
+
+    # Unwrap npx / pnpx / bunx
+    idx = 0
+    while idx < len(argv) and _norm_bin_name(argv[idx]) in _EXEC_WRAPPERS:
+        idx += 1
+        while idx < len(argv) and argv[idx].startswith("-"):
+            opt = argv[idx]
+            idx += 1
+            if opt == "--":
+                break
+            if opt in ("-p", "--package", "-c", "--call") and idx < len(argv):
+                idx += 1
+    if idx >= len(argv):
+        return False
+
+    rem = argv[idx:]
+    base = _norm_bin_name(rem[0])
+    if base in _TYPECHECK_BINS:
+        return True
+    if base == "flow":
+        return len(rem) == 1 or rem[1].startswith("-") or rem[1].lower() in ("check", "status")
+    if base in ("python", "python3"):
+        j = 1
+        while j < len(rem):
+            tok = rem[j]
+            if tok == "--":
+                return False
+            if tok == "-m":
+                mod = rem[j + 1] if (j + 1) < len(rem) else ""
+                return mod.split(".", 1)[0].lower() in _TYPECHECK_BINS
+            if tok.startswith("-m") and not tok.startswith("--"):
+                mod = tok[2:]
+                return mod.split(".", 1)[0].lower() in _TYPECHECK_BINS
+            if tok in ("-W", "-X", "-Q", "--check-hash-based-pycs"):
+                j += 2
+                continue
+            if tok.startswith("-"):
+                j += 1
+                continue
+            return False
+        return False
+    if base in _PKG_RUNNERS:
+        j = 1
+        while j < len(rem) and rem[j].startswith("-"):
+            opt = rem[j]
+            j += 1
+            if opt in ("--prefix", "-C", "--dir", "--cwd", "--filter", "-F") and j < len(rem):
+                j += 1
+        if j >= len(rem):
+            return False
+        sub = rem[j].lower()
+        if sub in ("exec", "dlx"):
+            k = j + 1
+            while k < len(rem) and rem[k].startswith("-"):
+                opt = rem[k]
+                k += 1
+                if opt == "--":
+                    break
+                if opt in ("-p", "--package") and k < len(rem):
+                    k += 1
+            return _is_bare_typecheck_segment(rem[k:]) if k < len(rem) else False
+        if sub in ("run", "run-script"):
+            k = j + 1
+            while k < len(rem) and rem[k].startswith("-"):
+                k += 1
+            return _is_typecheck_script_name(rem[k]) if k < len(rem) else False
+        if base in ("pnpm", "yarn", "bun"):
+            return _is_typecheck_script_name(sub)
+        return False
+    if base in ("make", "just"):
+        targets: list[str] = []
+        j = 1
+        while j < len(rem):
+            tok = rem[j]
+            if tok in ("-f", "-C", "-j", "--file", "--directory", "--justfile", "--working-directory"):
+                j += 2
+                continue
+            if tok.startswith("-") or "=" in tok:
+                j += 1
+                continue
+            targets.append(tok)
+            j += 1
+        return bool(targets) and all(_is_typecheck_script_name(t) for t in targets)
+    return False
+
+
+def _is_bare_typecheck_cmd(cmd: str) -> bool:
+    """Return True if every command segment in `cmd` is strictly a bare typechecker."""
+    segments = _split_cmd_segments(cmd)
+    if not segments:
+        return False
+    return all(_is_bare_typecheck_segment(seg) for seg in segments)
+
+
+def _has_runtime_or_test_coverage(coverage: list[str]) -> bool:
+    """Return True if any coverage axis claims runtime, E2E, render, audio, or test execution."""
+    for axis in coverage:
+        parts = [p for p in re.split(r"[:/._-]+", str(axis or "").strip().lower()) if p]
+        if any(p in _RUNTIME_TEST_COVERAGE_AXES for p in parts):
             return True
     return False
 _NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
@@ -859,13 +1085,27 @@ def record_audit(
         and _DIGEST_RE.match(declared_digest)
     )
     doc_only_inputs = _all_doc_files(matched)
-    inline_doc_oracle = bool(has_executed_proof and doc_only_inputs and _is_inline_eval_cmd(oracle_cmd, root_p=root_p))
-    oracle_verified = has_executed_proof and not inline_doc_oracle
-    oracle_proof_mode = (
-        "self_attested"
-        if inline_doc_oracle
-        else ("executed" if has_executed_proof else ("declared" if has_declared_proof else "none"))
+    is_inline_or_trivial = bool(has_executed_proof and _is_inline_eval_cmd(oracle_cmd, root_p=root_p))
+    inline_doc_oracle = bool(is_inline_or_trivial and doc_only_inputs)
+    trivial_code_oracle = bool(is_inline_or_trivial and clean_class == "code" and not doc_only_inputs)
+    bare_typecheck_mismatch = bool(
+        has_executed_proof
+        and clean_class == "code"
+        and clean_tier == 3
+        and _is_bare_typecheck_cmd(oracle_cmd)
+        and _has_runtime_or_test_coverage(norm_coverage)
     )
+    oracle_verified = has_executed_proof and not inline_doc_oracle and not trivial_code_oracle and not bare_typecheck_mismatch
+    if inline_doc_oracle or trivial_code_oracle:
+        oracle_proof_mode = "self_attested"
+    elif bare_typecheck_mismatch:
+        oracle_proof_mode = "mismatched_coverage"
+    elif has_executed_proof:
+        oracle_proof_mode = "executed"
+    elif has_declared_proof:
+        oracle_proof_mode = "declared"
+    else:
+        oracle_proof_mode = "none"
 
     if clean_verdict == "PASS" and require_oracle:
         if not has_executed_proof:
@@ -882,9 +1122,15 @@ def record_audit(
         elif inline_doc_oracle:
             clean_verdict = "UNVERIFIED"
             unverified_reason = "self_attested_inline_doc_oracle"
+        elif trivial_code_oracle:
+            clean_verdict = "UNVERIFIED"
+            unverified_reason = "trivial_or_inline_code_oracle"
         elif clean_tier == 3 and not norm_coverage:
             clean_verdict = "UNVERIFIED"
             unverified_reason = "missing_tier3_coverage"
+        elif bare_typecheck_mismatch:
+            clean_verdict = "UNVERIFIED"
+            unverified_reason = "bare_typecheck_coverage_mismatch"
         elif council_info is not None and not council_info["verified"]:
             clean_verdict = "UNVERIFIED"
             unverified_reason = f"council_receipt_{council_info['detail']}"
@@ -1200,6 +1446,7 @@ def _check_single_receipt(
         integrity_issues.append("receipt_id_mismatch")
 
     # Fail-closed v1.11+ invariants on PASS receipts (prevents legacy/unexecuted PASS from reading FRESH+PASS)
+    oracle_cmd_str = str(oracle.get("cmd") or "") if isinstance(oracle, dict) else ""
     has_exec_oracle = bool(
         isinstance(oracle, dict)
         and oracle.get("executed") is True
@@ -1215,6 +1462,11 @@ def _check_single_receipt(
             legacy_issues.append("missing_tier3_coverage")
         if eff_class == "code" and _all_doc_files(list(recorded_files.keys())):
             legacy_issues.append("md_only_code_inputs")
+        if eff_class == "code" and oracle_cmd_str:
+            if _is_inline_eval_cmd(oracle_cmd_str, root_p=root_p, check_script_exists=False):
+                legacy_issues.append("trivial_or_inline_code_oracle")
+            if tier == 3 and _is_bare_typecheck_cmd(oracle_cmd_str) and _has_runtime_or_test_coverage(cov_list):
+                legacy_issues.append("bare_typecheck_coverage_mismatch")
 
     # Snapshot age evaluation (explicit snapshot_ts takes priority over filesystem mtime)
     eff_max_age_h = max_input_age_hours
@@ -1319,11 +1571,29 @@ def _check_single_receipt(
     }
 
 
+def _is_historical_or_missing_result(res: dict[str, Any]) -> bool:
+    """Return True if a checked receipt is historical (`LEGACY`) or all recorded files no longer exist."""
+    status = str(res.get("status") or "")
+    if status == "LEGACY":
+        return True
+    if (
+        status == "STALE"
+        and not res.get("changed")
+        and not res.get("added")
+        and int(res.get("file_count") or 0) > 0
+        and len(res.get("missing") or []) >= int(res.get("file_count") or 0)
+    ):
+        return True
+    return False
+
+
 def check_audits(
     *,
     root: str | Path = ".",
     audits_path: str | Path | None = None,
-    name: str | None = None,
+    name: str | list[str] | tuple[str, ...] | None = None,
+    names: list[str] | tuple[str, ...] | None = None,
+    active_only: bool = False,
     fast_hook: bool = False,
     max_files: int = HOOK_DEFAULT_MAX_FILES,
     max_bytes: int = HOOK_DEFAULT_MAX_BYTES,
@@ -1337,11 +1607,26 @@ def check_audits(
         return []
     data = load_audits(store_p)
     audits: dict[str, Any] = data.get("audits") or {}
-    if name is not None:
-        clean_name = _validate_name(name)
-        if clean_name not in audits:
-            raise KeyError(f"Audit receipt {clean_name!r} not found in {store_p}")
-        targets = [(clean_name, audits[clean_name])]
+
+    requested_names: list[str] = []
+    if isinstance(name, str):
+        requested_names.append(name)
+    elif isinstance(name, (list, tuple)):
+        requested_names.extend(str(x) for x in name)
+    if names:
+        requested_names.extend(str(x) for x in names)
+
+    if requested_names:
+        seen_names: set[str] = set()
+        targets: list[tuple[str, Any]] = []
+        for raw_nm in requested_names:
+            clean_name = _validate_name(raw_nm)
+            if clean_name in seen_names:
+                continue
+            if clean_name not in audits:
+                raise KeyError(f"Audit receipt {clean_name!r} not found in {store_p}")
+            seen_names.add(clean_name)
+            targets.append((clean_name, audits[clean_name]))
     else:
         targets = sorted(audits.items(), key=lambda kv: (-int(kv[1].get("tier", 3)), kv[0]))
 
@@ -1350,17 +1635,18 @@ def check_audits(
     for _k, rec in targets:
         if not isinstance(rec, dict):
             continue
-        results.append(
-            _check_single_receipt(
-                rec,
-                root_p,
-                fast_hook=fast_hook,
-                max_files=max_files,
-                max_bytes=max_bytes,
-                deadline=deadline,
-                max_input_age_hours=norm_max_age_h,
-            )
+        res = _check_single_receipt(
+            rec,
+            root_p,
+            fast_hook=fast_hook,
+            max_files=max_files,
+            max_bytes=max_bytes,
+            deadline=deadline,
+            max_input_age_hours=norm_max_age_h,
         )
+        if active_only and _is_historical_or_missing_result(res):
+            continue
+        results.append(res)
     return results
 
 
@@ -1502,3 +1788,162 @@ def prune_legacy_audits(
         if remove_audit(nm, root=root_p, audits_path=store_p, reason=reason):
             pruned.append(nm)
     return pruned
+
+
+def _load_archive_store(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {
+            "schema_version": AUDIT_SCHEMA_VERSION,
+            "updated_utc": _now_utc(),
+            "archived": [],
+        }
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Corrupt archive JSON (expected object): {path}")
+    archived = data.get("archived")
+    if archived is None:
+        data["archived"] = []
+    elif not isinstance(archived, list):
+        raise ValueError(f"Corrupt archive JSON (`archived` must be list): {path}")
+    return data
+
+
+def archive_audits(
+    *,
+    root: str | Path = ".",
+    audits_path: str | Path | None = None,
+    archive_path: str | Path | None = None,
+    stale: bool = False,
+    legacy: bool = False,
+    reason: str = "",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Move matching STALE and/or LEGACY receipts out of active `.ai/audits.json` into an append-only archive file.
+
+    Preserves the full original receipt payload unmodified in the archive JSON file and records
+    matching tombstones in the active store. Both files are written atomically under `fcntl.flock`
+    (archive written first so active data is never lost on failure).
+    """
+    root_p, store_p = resolve_audits_path(root, audits_path)
+    if archive_path:
+        ap = Path(os.path.expanduser(str(archive_path)))
+        arch_p = ap.resolve() if ap.is_absolute() else (root_p / ap).resolve()
+    else:
+        arch_p = (root_p / DEFAULT_ARCHIVE_REL).resolve()
+
+    if arch_p == store_p:
+        raise ValueError(f"Archive path must differ from active audits file: {arch_p}")
+
+    target_statuses: set[str] = set()
+    if stale:
+        target_statuses.add("STALE")
+    if legacy:
+        target_statuses.add("LEGACY")
+    if not target_statuses:
+        target_statuses = {"STALE", "LEGACY"}
+
+    if not store_p.is_file():
+        return {
+            "dry_run": dry_run,
+            "archived": [],
+            "archived_names": [],
+            "count": 0,
+            "statuses": sorted(target_statuses),
+            "source": str(store_p),
+            "archive_path": str(arch_p),
+        }
+
+    # Acquire file locks in deterministic path order to avoid deadlock across concurrent processes.
+    lock_paths = sorted({store_p, arch_p}, key=lambda p: str(p))
+    with contextlib.ExitStack() as stack:
+        for lp in lock_paths:
+            stack.enter_context(_audits_lock(lp))
+
+        data = load_audits(store_p)
+        audits: dict[str, Any] = data.get("audits") or {}
+        targets = sorted(audits.items(), key=lambda kv: (-int(kv[1].get("tier", 3)), kv[0]))
+
+        matched_entries: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        for nm, rec in targets:
+            if not isinstance(rec, dict):
+                continue
+            res = _check_single_receipt(
+                rec,
+                root_p,
+                fast_hook=False,
+                max_files=None,
+                max_bytes=None,
+                deadline=None,
+            )
+            if str(res.get("status") or "") in target_statuses:
+                matched_entries.append((nm, rec, res))
+
+        summary = [
+            {
+                "name": nm,
+                "receipt_id": str(rec.get("receipt_id") or ""),
+                "status": str(res.get("status") or ""),
+                "verdict": str(res.get("verdict") or ""),
+            }
+            for nm, rec, res in matched_entries
+        ]
+        if dry_run or not matched_entries:
+            return {
+                "dry_run": dry_run,
+                "archived": summary,
+                "archived_names": [item["name"] for item in summary],
+                "count": len(summary),
+                "statuses": sorted(target_statuses),
+                "source": str(store_p),
+                "archive_path": str(arch_p),
+            }
+
+        now_utc = _now_utc()
+        clean_reason = redact_text(" ".join(str(reason or "").split()))[:200]
+        archive_data = _load_archive_store(arch_p)
+        if not isinstance(data.get("tombstones"), list):
+            data["tombstones"] = []
+
+        try:
+            rel_arch = str(arch_p.relative_to(root_p)).replace(os.sep, "/")
+        except ValueError:
+            rel_arch = str(arch_p)
+
+        for nm, rec, res in matched_entries:
+            st = str(res.get("status") or "")
+            eff_reason = clean_reason or f"archived {st} receipt"
+            archive_data["archived"].append({
+                "archived_utc": now_utc,
+                "archived_status": st,
+                "archived_reason": eff_reason,
+                "archived_issues": list(res.get("issues") or []),
+                "changed": list(res.get("changed") or []),
+                "missing": list(res.get("missing") or []),
+                "added": list(res.get("added") or []),
+                "receipt": rec,
+            })
+            data["tombstones"].append({
+                "name": nm,
+                "receipt_id": str(rec.get("receipt_id") or ""),
+                "tier": rec.get("tier"),
+                "verdict": str(rec.get("verdict") or ""),
+                "recorded_utc": str(rec.get("recorded_utc") or ""),
+                "removed_utc": now_utc,
+                "reason": eff_reason,
+                "archived_to": rel_arch,
+            })
+            del data["audits"][nm]
+
+        # Write archive first so active store is only trimmed after archive is safely persisted.
+        _save_unlocked(arch_p, archive_data)
+        _save_unlocked(store_p, data)
+
+    return {
+        "dry_run": False,
+        "archived": summary,
+        "archived_names": [item["name"] for item in summary],
+        "count": len(summary),
+        "statuses": sorted(target_statuses),
+        "source": str(store_p),
+        "archive_path": str(arch_p),
+    }

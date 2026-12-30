@@ -124,7 +124,7 @@ class TestAgentEvidenceKit(unittest.TestCase):
                 tier=3,
                 audit_class="code",
                 verdict="PASS",
-                oracle_cmd=f"{sys.executable} -c \"print('ok')\"",
+                oracle_cmd=f"{sys.executable} app.py",
                 run_oracle=True,
                 coverage=["unit", "disprover"],
                 council_receipt="q_1111aaaa2222",
@@ -355,7 +355,7 @@ class TestAgentEvidenceKit(unittest.TestCase):
                     root=proj,
                     tier=3,
                     verdict="PASS",
-                    oracle_cmd=f"{sys.executable} -c \"print('ok')\"",
+                    oracle_cmd=f"{sys.executable} main.py",
                     run_oracle=True,
                     coverage=["unit"],
                     council_receipt="q_1111aaaa2222",
@@ -639,6 +639,432 @@ class TestAgentEvidenceKit(unittest.TestCase):
             self.assertEqual(capture_command("echo first", overwrite_log, cwd=root)["verdict"], "PASS")
             self.assertEqual(capture_command("git reset --hard", overwrite_log, cwd=root)["verdict"], "FAIL")
             self.assertIn("verdict: FAIL", overwrite_log.read_text(encoding="utf-8"))
+
+    def test_code_class_rejects_trivial_and_mismatched_typecheck_oracles(self) -> None:
+        from unittest import mock
+        from agent_evidence_kit.audit import _is_bare_typecheck_cmd
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "app.py").write_text("x = 42\n", encoding="utf-8")
+            (root / "test_app.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1, 1)\n",
+                encoding="utf-8",
+            )
+
+            # 1) Trivial/no-op & inline eval commands MUST be rejected on --class code
+            for idx, bad_cmd in enumerate([
+                "true",
+                "echo ok",
+                "printf ok",
+                f"{sys.executable} -c \"pass\"",
+                f"{sys.executable} -c \"print('ok')\"",
+                "env true",
+            ]):
+                rec = record_audit(
+                    f"trivial-{idx}",
+                    ["app.py"],
+                    root=root,
+                    tier=3,
+                    audit_class="code",
+                    verdict="PASS",
+                    oracle_cmd=bad_cmd,
+                    run_oracle=True,
+                    coverage=["unit"],
+                )
+                self.assertEqual(rec["verdict"], "UNVERIFIED", f"Should reject {bad_cmd!r}")
+                self.assertFalse(rec["oracle_verified"], f"oracle_verified must be False for {bad_cmd!r}")
+                self.assertEqual(rec.get("unverified_reason"), "trivial_or_inline_code_oracle")
+                self.assertEqual(rec.get("oracle_proof_mode"), "self_attested")
+            self.assertEqual(cli_main(["verify", "--root", str(root), "--strict"]), 1)
+
+            # 2) Legitimate repo script and `python -m unittest` MUST pass on --class code
+            rec_script = record_audit(
+                "real-script",
+                ["app.py"],
+                root=root,
+                audits_path=root / ".ai" / "ok.json",
+                tier=3,
+                audit_class="code",
+                verdict="PASS",
+                oracle_cmd=f"{sys.executable} app.py",
+                run_oracle=True,
+                coverage=["unit"],
+            )
+            self.assertEqual(rec_script["verdict"], "PASS")
+            self.assertTrue(rec_script["oracle_verified"])
+
+            rec_mod = record_audit(
+                "real-unittest",
+                ["app.py", "test_app.py"],
+                root=root,
+                audits_path=root / ".ai" / "ok.json",
+                tier=3,
+                audit_class="code",
+                verdict="PASS",
+                oracle_cmd=f"{sys.executable} -m unittest discover -s . -p test_*.py",
+                run_oracle=True,
+                coverage=["unit"],
+            )
+            self.assertEqual(rec_mod["verdict"], "PASS")
+            self.assertTrue(rec_mod["oracle_verified"])
+            self.assertEqual(
+                cli_main(["verify", "--root", str(root), "--file", str(root / ".ai" / "ok.json"), "--strict"]),
+                0,
+            )
+
+            # 3) Tier-3 bare typecheck vs runtime/E2E/test coverage mismatch
+            fake_bin = root / "fakebin"
+            fake_bin.mkdir()
+            for tool in ("tsc", "mypy", "pyright", "npm"):
+                shim = fake_bin / tool
+                shim.write_text("#!/bin/sh\necho ok\nexit 0\n", encoding="utf-8")
+                shim.chmod(0o755)
+
+            env_path = f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"
+            with mock.patch.dict(os.environ, {"PATH": env_path}, clear=False):
+                # Reject bare typecheck when claiming runtime/e2e/render/audio/test axes
+                for idx, (cmd, cov) in enumerate([
+                    ("npm run typecheck", ["e2e"]),
+                    ("tsc --noEmit", ["typecheck", "playwright"]),
+                    ("mypy app.py", ["pytest"]),
+                    ("pyright", ["render", "audio"]),
+                    ("tsc --noEmit", ["vitest"]),
+                    ("mypy app.py", ["integration"]),
+                    ("pyright", ["unit"]),
+                ]):
+                    rec_bad = record_audit(
+                        f"tc-bad-{idx}",
+                        ["app.py"],
+                        root=root,
+                        audits_path=root / ".ai" / "tc_bad.json",
+                        tier=3,
+                        audit_class="code",
+                        verdict="PASS",
+                        oracle_cmd=cmd,
+                        run_oracle=True,
+                        coverage=cov,
+                    )
+                    self.assertEqual(rec_bad["verdict"], "UNVERIFIED", f"Should reject {cmd!r} with {cov!r}")
+                    self.assertFalse(rec_bad["oracle_verified"])
+                    self.assertEqual(rec_bad.get("unverified_reason"), "bare_typecheck_coverage_mismatch")
+                self.assertEqual(
+                    cli_main(["verify", "--root", str(root), "--file", str(root / ".ai" / "tc_bad.json"), "--strict"]),
+                    1,
+                )
+
+                # Legitimate --coverage typecheck MUST stay allowed!
+                for idx, (cmd, cov) in enumerate([
+                    ("tsc --noEmit", ["typecheck"]),
+                    ("npm run typecheck", ["typecheck", "static"]),
+                    ("mypy app.py", ["typecheck"]),
+                    ("pyright", ["typecheck"]),
+                ]):
+                    rec_tc_ok = record_audit(
+                        f"tc-ok-{idx}",
+                        ["app.py"],
+                        root=root,
+                        audits_path=root / ".ai" / "tc_ok.json",
+                        tier=3,
+                        audit_class="code",
+                        verdict="PASS",
+                        oracle_cmd=cmd,
+                        run_oracle=True,
+                        coverage=cov,
+                    )
+                    self.assertEqual(rec_tc_ok["verdict"], "PASS", f"Should allow {cmd!r} with {cov!r}")
+                    self.assertTrue(rec_tc_ok["oracle_verified"])
+                self.assertEqual(
+                    cli_main(["verify", "--root", str(root), "--file", str(root / ".ai" / "tc_ok.json"), "--strict"]),
+                    0,
+                )
+
+            # Pure classifier coverage on wrapper variants
+            self.assertTrue(_is_bare_typecheck_cmd("python3 -m mypy src/"))
+            self.assertTrue(_is_bare_typecheck_cmd("uv run mypy ."))
+            self.assertTrue(_is_bare_typecheck_cmd("npx tsc --noEmit"))
+            self.assertTrue(_is_bare_typecheck_cmd("yarn typecheck"))
+            self.assertFalse(_is_bare_typecheck_cmd("npm run test"))
+            self.assertFalse(_is_bare_typecheck_cmd("mypy src && pytest tests"))
+
+    def test_diff_guard_catches_test_weakening_and_passes_clean_additions(self) -> None:
+        import subprocess
+        from agent_evidence_kit import check_diff_guard
+
+        def _git(repo: Path, *args: str) -> None:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=str(repo),
+                shell=False,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"git {args} failed: {proc.stderr}")
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _git(repo, "init")
+            _git(repo, "config", "user.email", "test@example.com")
+            _git(repo, "config", "user.name", "Test User")
+
+            (repo / "src").mkdir()
+            (repo / "tests").mkdir()
+            (repo / "oracles").mkdir()
+            (repo / "src" / "app.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+            (repo / "tests" / "test_app.py").write_text(
+                "def test_add():\n"
+                "    assert 1 + 1 == 2\n"
+                "    assert 2 + 2 == 4\n"
+                "    assert 3 + 3 == 6\n",
+                encoding="utf-8",
+            )
+            (repo / "tests" / "app.spec.ts").write_text(
+                "test('works', () => {\n"
+                "  expect(1 + 1).toBe(2);\n"
+                "});\n",
+                encoding="utf-8",
+            )
+            (repo / "oracles" / "scene_oracle.py").write_text("assert True\n", encoding="utf-8")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "initial")
+
+            # 1) Clean addition of a test with assertions -> PASS (exit 0)
+            (repo / "tests" / "test_app.py").write_text(
+                "def test_add():\n"
+                "    assert 1 + 1 == 2\n"
+                "    assert 2 + 2 == 4\n"
+                "    assert 3 + 3 == 6\n"
+                "\n"
+                "def test_exit_code():\n"
+                "    exit_code = 0\n"
+                "    assert exit_code == 0\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "tests/test_app.py")
+            res_clean = check_diff_guard(cwd=repo, cached=True)
+            self.assertEqual(res_clean["verdict"], "PASS", res_clean)
+            self.assertEqual(cli_main(["diff-guard", "--cached", "--cwd", str(repo)]), 0)
+            _git(repo, "commit", "-m", "add clean test")
+
+            # 2) Deleted test file -> FAIL (exit 1)
+            _git(repo, "rm", "tests/app.spec.ts")
+            res_del = check_diff_guard(cwd=repo, cached=True)
+            self.assertEqual(res_del["verdict"], "FAIL")
+            self.assertTrue(any(v["rule"] == "deleted_test_or_oracle" for v in res_del["violations"]), res_del)
+            self.assertEqual(cli_main(["diff-guard", "--cached", "--cwd", str(repo)]), 1)
+            _git(repo, "reset", "--hard", "HEAD")
+
+            # 3) Deleted oracle file -> FAIL
+            _git(repo, "rm", "oracles/scene_oracle.py")
+            res_del_o = check_diff_guard(cwd=repo, cached=True)
+            self.assertEqual(res_del_o["verdict"], "FAIL")
+            self.assertTrue(any(v["rule"] == "deleted_test_or_oracle" for v in res_del_o["violations"]))
+            _git(repo, "reset", "--hard", "HEAD")
+
+            # 4) Renamed test file -> FAIL
+            _git(repo, "mv", "tests/app.spec.ts", "tests/renamed.spec.ts")
+            res_ren = check_diff_guard(cwd=repo, cached=True)
+            self.assertEqual(res_ren["verdict"], "FAIL")
+            self.assertTrue(any(v["rule"] == "renamed_test_or_oracle" for v in res_ren["violations"]))
+            _git(repo, "reset", "--hard", "HEAD")
+
+            # 5) Newly added skip/only/xfail/Disabled/Ignore lines -> FAIL
+            for marker in [
+                "it.skip('a', () => {})",
+                "test.skip('a', () => {})",
+                "describe.skip('a', () => {})",
+                "xit('a', () => {})",
+                "test.only('a', () => {})",
+                "@pytest.mark.skip(reason='later')",
+                "@pytest.mark.xfail",
+                "@Disabled",
+                "@Ignore",
+            ]:
+                (repo / "tests" / "app.spec.ts").write_text(
+                    "test('works', () => {\n  expect(1 + 1).toBe(2);\n});\n" + marker + "\n",
+                    encoding="utf-8",
+                )
+                _git(repo, "add", "tests/app.spec.ts")
+                res_skip = check_diff_guard(cwd=repo, cached=True)
+                self.assertEqual(res_skip["verdict"], "FAIL", f"Should catch marker {marker!r}")
+                self.assertTrue(
+                    any(v["rule"] == "test_skip_or_only" for v in res_skip["violations"]),
+                    f"Missing test_skip_or_only for {marker!r}: {res_skip}",
+                )
+                _git(repo, "reset", "--hard", "HEAD")
+
+            # 6) Net assertion loss in modified test file -> FAIL (and --allow-weakening waives to exit 0)
+            (repo / "tests" / "test_app.py").write_text(
+                "def test_add():\n"
+                "    assert 1 + 1 == 2\n",
+                encoding="utf-8",
+            )
+            _git(repo, "add", "tests/test_app.py")
+            res_loss = check_diff_guard(cwd=repo, cached=True)
+            self.assertEqual(res_loss["verdict"], "FAIL")
+            self.assertTrue(any(v["rule"] == "net_assertion_loss" for v in res_loss["violations"]), res_loss)
+            self.assertEqual(cli_main(["diff-guard", "--cached", "--cwd", str(repo)]), 1)
+            self.assertEqual(cli_main(["diff-guard", "--cached", "--allow-weakening", "--cwd", str(repo)]), 0)
+
+            # 7) Commit weakening and verify --range HEAD~1..HEAD catches it!
+            _git(repo, "commit", "-m", "weaken tests")
+            res_range = check_diff_guard(cwd=repo, git_range="HEAD~1..HEAD")
+            self.assertEqual(res_range["verdict"], "FAIL")
+            self.assertTrue(any(v["rule"] == "net_assertion_loss" for v in res_range["violations"]))
+            self.assertEqual(cli_main(["diff-guard", "--range", "HEAD~1..HEAD", "--cwd", str(repo)]), 1)
+
+            # 8) Option injection in --range fails closed
+            self.assertEqual(check_diff_guard(cwd=repo, git_range="--output=/tmp/x")["verdict"], "FAIL")
+            self.assertEqual(cli_main(["diff-guard", "--range=--output=/tmp/x", "--cwd", str(repo)]), 1)
+
+    def test_archive_stale_legacy_and_verify_active_only(self) -> None:
+        from agent_evidence_kit.audit import archive_audits
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "fresh.py").write_text("print('fresh')\n", encoding="utf-8")
+            (root / "fresh2.py").write_text("print('fresh2')\n", encoding="utf-8")
+            (root / "stale_mod.py").write_text("print('v1')\n", encoding="utf-8")
+            (root / "gone.py").write_text("print('gone')\n", encoding="utf-8")
+
+            record_audit(
+                "fresh-ok",
+                ["fresh.py"],
+                root=root,
+                tier=3,
+                audit_class="code",
+                verdict="PASS",
+                oracle_cmd=f"{sys.executable} fresh.py",
+                run_oracle=True,
+                coverage=["unit"],
+            )
+            record_audit(
+                "fresh-ok2",
+                ["fresh2.py"],
+                root=root,
+                tier=3,
+                audit_class="code",
+                verdict="PASS",
+                oracle_cmd=f"{sys.executable} fresh2.py",
+                run_oracle=True,
+                coverage=["unit"],
+            )
+            record_audit(
+                "stale-mod",
+                ["stale_mod.py"],
+                root=root,
+                tier=3,
+                audit_class="code",
+                verdict="PASS",
+                oracle_cmd=f"{sys.executable} stale_mod.py",
+                run_oracle=True,
+                coverage=["unit"],
+            )
+            record_audit(
+                "stale-gone",
+                ["gone.py"],
+                root=root,
+                tier=3,
+                audit_class="code",
+                verdict="PASS",
+                oracle_cmd=f"{sys.executable} gone.py",
+                run_oracle=True,
+                coverage=["unit"],
+            )
+
+            # Inject a LEGACY receipt
+            af = root / ".ai" / "audits.json"
+            h_fresh = hashlib.sha256((root / "fresh.py").read_bytes()).hexdigest()
+            leg_rid = _compute_receipt_id(
+                name="legacy-old",
+                tier=3,
+                verdict="PASS",
+                inputs=["fresh.py"],
+                excludes=[],
+                file_hashes={"fresh.py": h_fresh},
+                coverage=[],
+                oracle_digest="",
+                oracle_exit=0,
+                audit_class="code",
+            )
+            store = json.loads(af.read_text(encoding="utf-8"))
+            store["audits"]["legacy-old"] = {
+                "receipt_id": leg_rid,
+                "name": "legacy-old",
+                "tier": 3,
+                "verdict": "PASS",
+                "inputs": ["fresh.py"],
+                "files": {"fresh.py": h_fresh},
+                "recorded_utc": "2026-12-20T00:00:00Z",
+                "oracle": {"cmd": "pytest", "exit_code": 0, "executed": False},
+            }
+            af.write_text(json.dumps(store), encoding="utf-8")
+
+            # Mutate stale_mod.py and delete gone.py
+            (root / "stale_mod.py").write_text("print('v2')\n", encoding="utf-8")
+            (root / "gone.py").unlink()
+
+            # Strict verify fails while stale/legacy exist
+            self.assertEqual(cli_main(["verify", "--root", str(root), "--strict"]), 1)
+
+            # --active-only skips legacy-old and stale-gone (all files missing), but STILL fails on stale-mod!
+            active_res = check_audits(root=root, active_only=True)
+            active_names = {r["name"] for r in active_res}
+            self.assertEqual(active_names, {"fresh-ok", "fresh-ok2", "stale-mod"})
+            self.assertEqual(cli_main(["verify", "--root", str(root), "--active-only", "--strict"]), 1)
+
+            # Repeatable --name filtering works cleanly with --strict
+            self.assertEqual(
+                cli_main(["verify", "--root", str(root), "--name", "fresh-ok", "--name", "fresh-ok2", "--strict"]),
+                0,
+            )
+            self.assertEqual(
+                cli_main(["verify", "--root", str(root), "--name", "fresh-ok", "--name", "stale-mod", "--strict"]),
+                1,
+            )
+
+            # Dry-run archive --stale does not mutate active store
+            dry = archive_audits(root=root, stale=True, dry_run=True)
+            self.assertEqual(set(dry["archived_names"]), {"stale-mod", "stale-gone"})
+            self.assertFalse((root / ".ai" / "audits-archive.json").exists())
+
+            # Real archive --stale moves stale entries to archive JSON and leaves legacy-old intact
+            self.assertEqual(
+                cli_main(["archive", "--root", str(root), "--stale", "--to", ".ai/audits-archive.json"]),
+                0,
+            )
+            arch_p = root / ".ai" / "audits-archive.json"
+            self.assertTrue(arch_p.is_file())
+            self.assertEqual(os.stat(arch_p).st_mode & 0o777, 0o600)
+            arch_data = json.loads(arch_p.read_text(encoding="utf-8"))
+            self.assertEqual(len(arch_data["archived"]), 2)
+            archived_by_name = {e["receipt"]["name"]: e for e in arch_data["archived"]}
+            self.assertIn("stale-mod", archived_by_name)
+            self.assertIn("stale-gone", archived_by_name)
+            self.assertEqual(archived_by_name["stale-mod"]["archived_status"], "STALE")
+            self.assertEqual(archived_by_name["stale-mod"]["receipt"]["verdict"], "PASS")  # unmodified original receipt
+
+            # Now --active-only / --head passes strict (only legacy-old remains non-fresh)
+            self.assertEqual(cli_main(["verify", "--root", str(root), "--active-only", "--strict"]), 0)
+            self.assertEqual(cli_main(["verify", "--root", str(root), "--head", "--strict"]), 0)
+            # Plain --strict still fails because legacy-old is still in active store
+            self.assertEqual(cli_main(["verify", "--root", str(root), "--strict"]), 1)
+
+            # Archive --legacy appends to archive file and makes plain `aek verify --strict` exit 0!
+            self.assertEqual(cli_main(["archive", "--root", str(root), "--legacy"]), 0)
+            arch_data2 = json.loads(arch_p.read_text(encoding="utf-8"))
+            self.assertEqual(len(arch_data2["archived"]), 3)
+            self.assertEqual(cli_main(["verify", "--root", str(root), "--strict"]), 0)
+
+    def test_lefthook_fragment_template(self) -> None:
+        lh = REPO_ROOT / "fragments" / "lefthook.yml"
+        self.assertTrue(lh.is_file())
+        txt = lh.read_text(encoding="utf-8")
+        self.assertIn("pre-commit:", txt)
+        self.assertIn("aek diff-guard --cached", txt)
+        self.assertIn(".tmp-", txt)
+        self.assertIn("main", txt)
 
 
 if __name__ == "__main__":
