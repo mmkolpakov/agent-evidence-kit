@@ -2,6 +2,11 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.7.2] - 2026-12-31
+
+### Added
+- **`aek contradiction`**: durable, observation-fed contradiction register stored as an append-only JSON Lines file `.ai/contradictions.jsonl`. `aek contradiction add --a "<claim A>" --b "<claim B>" [--source-a ...] [--source-b ...] [--note ...] [--evidence ...]` records an open conflict as an `open` event with id `c_<8hex>` (sha256 of `claim_a + claim_b + created_at`). `aek contradiction resolve <id> --by "<resolution>" [--evidence ...]` appends a `resolve` event (unknown or already-resolved ids fail with `ValueError` / exit 1). `aek contradiction list [--status open|resolved]` merges events per id, open first then by `created_at`. `aek verify` now shows open contradictions after the deferred lines as `[CONTRADICTION open] <claim_a> ⇄ <claim_b>  (<id>)` (and `contradictions` in `--json`). New module `agent_evidence_kit/contradiction.py`.
+
 ## [0.7.1] - 2026-12-31
 
 ### Added

@@ -41,6 +41,13 @@ from .ledger import (
     remove_invariant,
     resolve_default_ledger_path,
 )
+from .contradiction import (
+    VALID_STATUSES as CONTRADICTION_STATUSES,
+    add_contradiction,
+    format_contradictions_summary,
+    list_contradictions,
+    resolve_contradiction,
+)
 from .defer import (
     add_deferred,
     format_deferred_summary,
@@ -122,13 +129,18 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     deferred_records = list_deferred(root=args.root)
     deferred_summary = format_deferred_summary(deferred_records)
     deferred_fail = any(r.get("status") == "fail" for r in deferred_records)
+    # Surface unresolved contradictions after the deferred lines.
+    open_contradictions = list_contradictions(root=args.root, status="open")
+    contradiction_summary = format_contradictions_summary(open_contradictions)
     if args.json:
-        payload = {"audits": results, "deferred": deferred_records}
+        payload = {"audits": results, "deferred": deferred_records, "contradictions": open_contradictions}
         print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print(format_audit_report(results))
         if deferred_summary:
             print(deferred_summary)
+        if contradiction_summary:
+            print(contradiction_summary)
     if getattr(args, "strict", False) and not all_ok:
         return 1
     if deferred_fail and getattr(args, "strict", False):
@@ -526,6 +538,54 @@ def _cmd_defer(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_contradiction(args: argparse.Namespace) -> int:
+    root = getattr(args, "root", ".")
+    store_path = getattr(args, "file", None)
+    act = getattr(args, "contradiction_cmd", None)
+    if act == "add":
+        rec = add_contradiction(
+            args.claim_a,
+            args.claim_b,
+            source_a=getattr(args, "source_a", "") or "",
+            source_b=getattr(args, "source_b", "") or "",
+            note=getattr(args, "note", "") or "",
+            evidence=getattr(args, "evidence", "") or "",
+            root=root,
+            store_path=store_path,
+        )
+        if args.json:
+            print(json.dumps(rec, indent=2, ensure_ascii=False))
+        else:
+            print(f"Recorded contradiction {rec['id']}: {rec['claim_a']} ⇄ {rec['claim_b']}")
+        return 0
+    if act == "list":
+        records = list_contradictions(root=root, store_path=store_path, status=getattr(args, "status", None))
+        if args.json:
+            print(json.dumps(records, indent=2, ensure_ascii=False))
+        else:
+            summary = format_contradictions_summary(records)
+            print(summary if summary else "No contradictions.")
+        return 0
+    if act == "resolve":
+        try:
+            rec = resolve_contradiction(
+                args.id,
+                args.by,
+                evidence=getattr(args, "evidence", "") or "",
+                root=root,
+                store_path=store_path,
+            )
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(rec, indent=2, ensure_ascii=False))
+        else:
+            print(f"Resolved contradiction {rec['id']}: {rec['resolution']}")
+        return 0
+    raise ValueError(f"Unknown contradiction subcommand: {act}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="aek",
@@ -771,6 +831,40 @@ def build_parser() -> argparse.ArgumentParser:
     pdef.add_argument("--file", default=None, help="Path to deferred.json (default: .ai/deferred.json).")
     pdef.add_argument("--json", action="store_true")
     pdef.set_defaults(func=_cmd_defer)
+
+    # contradiction (observation-fed contradiction register, append-only JSONL)
+    pcon = sub.add_parser(
+        "contradiction",
+        help="Record conflicting claims, list them, and resolve them (append-only JSONL register).",
+    )
+    csub = pcon.add_subparsers(dest="contradiction_cmd", required=True)
+    pca = csub.add_parser("add", help="Record a new open contradiction between two claims.")
+    pca.add_argument("--a", dest="claim_a", required=True, help="First claim.")
+    pca.add_argument("--b", dest="claim_b", required=True, help="Second (conflicting) claim.")
+    pca.add_argument("--source-a", default="", help="Where claim A came from.")
+    pca.add_argument("--source-b", default="", help="Where claim B came from.")
+    pca.add_argument("--note", default="", help="Human-readable context.")
+    pca.add_argument("--evidence", default="", help="Evidence pointer (path:line, URL, receipt id).")
+    pca.add_argument("--root", default=".")
+    pca.add_argument("--file", default=None, help="Path to contradictions.jsonl (default: .ai/contradictions.jsonl).")
+    pca.add_argument("--json", action="store_true")
+    pca.set_defaults(func=_cmd_contradiction)
+
+    pcl = csub.add_parser("list", help="List contradictions (open first, then by created_at).")
+    pcl.add_argument("--status", choices=CONTRADICTION_STATUSES, default=None, help="Filter by status.")
+    pcl.add_argument("--root", default=".")
+    pcl.add_argument("--file", default=None, help="Path to contradictions.jsonl (default: .ai/contradictions.jsonl).")
+    pcl.add_argument("--json", action="store_true")
+    pcl.set_defaults(func=_cmd_contradiction)
+
+    pcr = csub.add_parser("resolve", help="Resolve an open contradiction by appending a resolve event.")
+    pcr.add_argument("id", help="Contradiction id (c_<8hex>).")
+    pcr.add_argument("--by", dest="by", required=True, help="Resolution: which claim won / how the conflict was settled.")
+    pcr.add_argument("--evidence", default="", help="Evidence pointer for the resolution.")
+    pcr.add_argument("--root", default=".")
+    pcr.add_argument("--file", default=None, help="Path to contradictions.jsonl (default: .ai/contradictions.jsonl).")
+    pcr.add_argument("--json", action="store_true")
+    pcr.set_defaults(func=_cmd_contradiction)
 
     return p
 
