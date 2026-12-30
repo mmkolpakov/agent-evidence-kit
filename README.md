@@ -32,7 +32,7 @@ flowchart TB
    - Drop the ~20-line snippet from `fragments/hooks/` (`claude-code.json` or `codex-cli.json`) into your harness settings. For OpenCode v2, use `AGENTS.fragment.md` + `skills/agent-evidence/SKILL.md` (or an `.opencode/plugins/` module), as OpenCode v2 does not use a JSON `"hooks"` block in `opencode.json`.
 4. **Enforce offline in GitHub Actions (with SARIF + in-toto Statement v1):**
    ```yaml
-   - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.6.0
+   - uses: mmkolpakov/agent-evidence-kit/.github/actions/verify@v0.7.0
      with:
        strict: "true"
    ```
@@ -52,6 +52,8 @@ flowchart TB
 - `aek capture --cmd "python3 -V" --out probe.json [--allow-prefix python3] [--json]` — non-shell (`shell=False`) command capture with process-group timeout cleanup, optional `--allow-prefix`, destructive-command refusal, and secret redaction.
 - `aek verify --strict [--max-input-age-hours 24]` — offline SHA-256 freshness, `receipt_id` integrity (`INVALID`), pre-v1.11 detection (`LEGACY`), and snapshot freshness (`STALE-CACHE`).
 - `aek prune-legacy [--dry-run]` — archive legacy pre-v1.11 receipts into append-only `tombstones` in one pass.
+- `aek archive [--stale] [--legacy] [--dry-run]` — move `STALE`/`LEGACY` receipts from the active audits JSON into an append-only archive JSON.
+- `aek diff-guard [--range A..B] [--allow-weakening]` — fail when a git diff deletes/renames tests or oracles, adds `.skip`/`.only`, or causes net assertion loss.
 - `aek export --format sarif|in-toto --out report.json` — emit SARIF 2.1.0 or an `in-toto` Statement v1 predicate.
 - `aek ledger add|refute|index|show` — `PROVEN`/`TESTED`/`VERIFIED`/`OBSERVED`/`REFUTED` claims with transitive `depends_on` invalidation and `synthetic_audience`/`stale_cache` caps.
 - `aek pin add|list|remove` — durable `NEVER`/`MUST` invariants (autonomous `agent` default; human-owned pins immutable).

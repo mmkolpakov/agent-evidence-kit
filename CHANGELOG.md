@@ -2,6 +2,14 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.7.0] - 2026-12-31
+
+- **Diff guard (`aek diff-guard` / `check_diff_guard`):** fails when the git diff deletes or renames tests/oracles, adds `.skip`/`.only`, or causes net assertion loss (`--allow-weakening` waives with explicit reporting; `--range` checks a commit range instead of the index).
+- **Receipt archive (`aek archive`):** moves `STALE`/`LEGACY` receipts from the active audits JSON into an append-only archive JSON (`--dry-run`, `--to`, `--reason`), keeping active verification output small.
+- **`aek verify --active-only`:** skips historical `LEGACY` receipts and receipts whose recorded files are all missing.
+- **Hardened `--class code` oracles:** stricter oracle-command handling for code receipts.
+- **Lefthook template (`fragments/lefthook.yml`):** pre-commit hook wiring `aek diff-guard` into git hooks.
+
 ## [0.6.0] - 2026-12-26
 
 - **Default-FAIL deterministic domain oracles (`agent_evidence_kit/oracles.py`, `aek assert`, `aek capture`):**
