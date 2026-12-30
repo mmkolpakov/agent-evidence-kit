@@ -43,6 +43,7 @@ flowchart TB
 - `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI).
 - `examples/skip-ledger.example.json` — starter fail-closed skip ledger for explicit waived checks.
 - `examples/recipes/independent-auditor-and-blind-qa.md` — reusable Independent Auditor & Blind Consumer QA protocol.
+- `examples/recipes/crosshair-contracts.md` — zero-install CrossHair symbolic contracts for Python, bound to `aek record`.
 - `examples/ci/evidence-gate.yml` — copy-paste GitHub Actions gate publishing SARIF + in-toto attestations.
 
 ## Core commands
