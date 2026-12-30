@@ -2,6 +2,11 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.7.1] - 2026-12-31
+
+### Added
+- **`aek defer`**: record infra changes as falsifiable hypotheses with a future verification date. `aek defer <label> --verify-after <ISO|Nd|Nh> --oracle-cmd "<cmd>" [--note <text>]` stores a pending record in `.ai/deferred.json`. `aek defer --run-due` executes all due checks and exits non-zero on any failure. `aek verify` now shows pending deferred checks inline, so the full evidence picture is visible in one command.
+
 ## [0.7.0] - 2026-12-31
 
 - **Diff guard (`aek diff-guard` / `check_diff_guard`):** fails when the git diff deletes or renames tests/oracles, adds `.skip`/`.only`, or causes net assertion loss (`--allow-weakening` waives with explicit reporting; `--range` checks a commit range instead of the index).

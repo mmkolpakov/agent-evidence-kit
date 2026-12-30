@@ -41,6 +41,12 @@ from .ledger import (
     remove_invariant,
     resolve_default_ledger_path,
 )
+from .defer import (
+    add_deferred,
+    format_deferred_summary,
+    list_deferred,
+    run_due,
+)
 from .notice import (
     DEFAULT_NOTICES_PATH,
     DEFAULT_TTL_HOURS,
@@ -112,11 +118,20 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         r["status"] == "FRESH" and r["verdict"] == "PASS" and r.get("oracle_verified") and not r.get("issues")
         for r in results
     )
+    # Surface pending/failed deferred checks alongside audit receipts.
+    deferred_records = list_deferred(root=args.root)
+    deferred_summary = format_deferred_summary(deferred_records)
+    deferred_fail = any(r.get("status") == "fail" for r in deferred_records)
     if args.json:
-        print(json.dumps(results, indent=2, ensure_ascii=False))
+        payload = {"audits": results, "deferred": deferred_records}
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
     else:
         print(format_audit_report(results))
+        if deferred_summary:
+            print(deferred_summary)
     if getattr(args, "strict", False) and not all_ok:
+        return 1
+    if deferred_fail and getattr(args, "strict", False):
         return 1
     return 0
 
@@ -454,6 +469,63 @@ def _cmd_diff_guard(args: argparse.Namespace) -> int:
     return 0 if res["verdict"] == "PASS" else 1
 
 
+def _cmd_defer(args: argparse.Namespace) -> int:
+    root = getattr(args, "root", ".")
+    store_path = getattr(args, "file", None)
+    if getattr(args, "run_due", False):
+        updated = run_due(root=root, store_path=store_path, dry_run=bool(getattr(args, "dry_run", False)))
+        failed = [r for r in updated if r.get("status") == "fail"]
+        skipped = [r for r in updated if r.get("dry_run")]
+        if args.json:
+            print(json.dumps(updated, indent=2, ensure_ascii=False))
+        else:
+            if not updated:
+                print("No deferred checks are due yet.")
+            for rec in updated:
+                if rec.get("dry_run"):
+                    print(f"[DRY-RUN] {rec['label']} (would run oracle)")
+                elif rec.get("status") == "pass":
+                    print(f"[PASS] {rec['label']}")
+                elif rec.get("status") == "fail":
+                    print(f"[FAIL] {rec['label']}  exit={rec.get('exit_code', '?')}", file=sys.stderr)
+                    if rec.get("stderr"):
+                        print(f"       stderr: {rec['stderr'][:200]}", file=sys.stderr)
+        return 1 if failed else 0
+    if getattr(args, "list_all", False):
+        records = list_deferred(root=root, store_path=store_path)
+        if args.json:
+            print(json.dumps(records, indent=2, ensure_ascii=False))
+        else:
+            if not records:
+                print("No deferred records.")
+            else:
+                print(format_deferred_summary(records))
+        return 0
+    # Add a new record
+    if not args.label:
+        print("Error: provide a label (positional) or --run-due / --list.", file=sys.stderr)
+        return 1
+    try:
+        rec = add_deferred(
+            label=args.label,
+            verify_after=args.verify_after,
+            oracle_cmd=args.oracle_cmd,
+            note=getattr(args, "note", "") or "",
+            inputs=getattr(args, "inputs", None) or [],
+            root=root,
+            store_path=store_path,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(rec, indent=2, ensure_ascii=False))
+    else:
+        va = rec["verify_after"][:10]
+        print(f"Recorded deferred {rec['id']} {rec['label']!r} (verify after {va})")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="aek",
@@ -676,6 +748,29 @@ def build_parser() -> argparse.ArgumentParser:
     pdg.add_argument("--cwd", "--root", dest="cwd", default=".")
     pdg.add_argument("--json", action="store_true")
     pdg.set_defaults(func=_cmd_diff_guard)
+
+    # defer (deferred verification: record infra changes as falsifiable hypotheses)
+    pdef = sub.add_parser(
+        "defer",
+        help="Record a deferred verification (future oracle check) or run all due checks.",
+    )
+    pdef.add_argument("label", nargs="?", default=None, help="Label for the deferred check.")
+    pdef.add_argument("--verify-after", default=None, metavar="DATE_OR_OFFSET",
+                      help="When to run the check: ISO date (2027-01-07) or offset (7d, 2h, 30m).")
+    pdef.add_argument("--oracle-cmd", default=None, help="Shell command; exit 0 = PASS, non-zero = FAIL.")
+    pdef.add_argument("--note", default="", help="Human-readable explanation of the hypothesis.")
+    pdef.add_argument("--inputs", action="append", default=[], metavar="GLOB",
+                      help="Input file globs whose change would invalidate this check (repeatable).")
+    pdef.add_argument("--run-due", action="store_true",
+                      help="Run all pending checks whose verify-after date has passed.")
+    pdef.add_argument("--list", dest="list_all", action="store_true",
+                      help="List all deferred records.")
+    pdef.add_argument("--dry-run", action="store_true",
+                      help="With --run-due: show which checks would run without executing them.")
+    pdef.add_argument("--root", default=".")
+    pdef.add_argument("--file", default=None, help="Path to deferred.json (default: .ai/deferred.json).")
+    pdef.add_argument("--json", action="store_true")
+    pdef.set_defaults(func=_cmd_defer)
 
     return p
 
