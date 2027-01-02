@@ -39,7 +39,7 @@ flowchart TB
 
 ## Templates & recipes
 
-- `skills/agent-evidence/SKILL.md` — portable `agentskills.io` skill for Claude Code, Codex CLI, Antigravity, OpenCode, or Cursor.
+- `skills/agent-evidence/SKILL.md` & `skills/property-and-oracle-testing/SKILL.md` — portable `agentskills.io` skills for offline receipt/diff-guard gates and non-tautological property/reference-oracle testing across Claude Code, Codex CLI, Antigravity, OpenCode, or Cursor.
 - `fragments/AGENTS.fragment.md` & `fragments/hooks/` — minimal `AGENTS.md` snippet and ~20-line native hook configs (Claude Code, Codex CLI).
 - `examples/skip-ledger.example.json` — starter fail-closed skip ledger for explicit waived checks.
 - `examples/recipes/independent-auditor-and-blind-qa.md` — reusable Independent Auditor & Blind Consumer QA protocol.

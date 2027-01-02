@@ -2,6 +2,15 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.7.4] - 2027-01-02
+
+### Added
+- **`property-and-oracle-testing` skill (`skills/property-and-oracle-testing/SKILL.md`):** guides non-tautological property-based, roundtrip, idempotence, and reference/differential oracle tests plus boundary-mutant checks across Python, TypeScript, Kotlin, Go, and Rust while preserving zero-dependency repository rules.
+- Added contract test suite `tests/test_skills.py` covering bundled `SKILL.md` frontmatter, conciseness budgets, and required sections.
+
+### Changed
+- **Hardened `agent-evidence` skill (`skills/agent-evidence/SKILL.md`):** added router exclusions in YAML frontmatter, `command -v aek` prerequisites and fail-closed degradation, `--allow-weakening` waiver constraints, `>=2` independent-family `--council-receipt` rules, `INCONCLUSIVE`/`quorum_met=false` blocks, `authority=human` vs `authority=agent` pin precedence, and an anti-rationalization table.
+
 ## [0.7.3] - 2027-01-02
 
 ### Fixed
