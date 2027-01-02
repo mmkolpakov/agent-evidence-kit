@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -18,9 +19,49 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .redact import redact_text
+
 DEFERRED_SCHEMA_VERSION = 1
 DEFAULT_DEFERRED_REL = ".ai/deferred.json"
 DEFAULT_ORACLE_TIMEOUT_S = 120
+
+
+def _input_patterns(inputs: list[str] | None) -> list[str]:
+    patterns: list[str] = []
+    for raw in inputs or []:
+        for part in str(raw or "").split(","):
+            pattern = part.strip()
+            if pattern and pattern not in patterns:
+                patterns.append(pattern)
+    return patterns
+
+
+def _hash_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _snapshot_inputs(root: str | Path, inputs: list[str] | None) -> dict[str, str]:
+    """Hash regular files matched by deferred input globs under ``root``."""
+    root_p = Path(root).expanduser().resolve()
+    snapshot: dict[str, str] = {}
+    for pattern in _input_patterns(inputs):
+        raw_pattern = Path(pattern)
+        search_pattern = str(raw_pattern if raw_pattern.is_absolute() else root_p / pattern)
+        for raw_path in glob.iglob(search_pattern, recursive=True):
+            path = Path(raw_path)
+            if not path.is_file():
+                continue
+            try:
+                resolved = path.resolve()
+                rel = resolved.relative_to(root_p)
+                snapshot[str(rel)] = _hash_file(resolved)
+            except (OSError, ValueError):
+                continue
+    return dict(sorted(snapshot.items()))
 
 
 # ---------------------------------------------------------------------------
@@ -182,6 +223,7 @@ def add_deferred(
         "oracle_cmd": oracle_cmd,
         "note": note,
         "inputs": inputs or [],
+        "input_snapshot": _snapshot_inputs(root, inputs),
         "status": "pending",
     }
     lock_path = _flock_path(path)
@@ -239,7 +281,8 @@ def run_due(
     When ``dry_run=True``, no changes are written and each result carries ``dry_run=True``.
     """
     effective_now = _now or dt.datetime.now(tz=dt.timezone.utc)
-    path = resolve_deferred_path(root, store_path)
+    root_p = Path(root).expanduser().resolve()
+    path = resolve_deferred_path(root_p, store_path)
     lock_path = _flock_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -266,19 +309,32 @@ def run_due(
                 ran.append({**rec, "dry_run": True})
                 continue
 
+            expected_inputs = rec.get("input_snapshot")
+            if isinstance(expected_inputs, dict):
+                current_inputs = _snapshot_inputs(root_p, rec.get("inputs") if isinstance(rec.get("inputs"), list) else [])
+                if {str(k): str(v) for k, v in expected_inputs.items()} != current_inputs:
+                    rec["verified_at"] = effective_now.isoformat()
+                    rec["exit_code"] = -3
+                    rec["stderr"] = "deferred input snapshot changed"
+                    rec["status"] = "fail"
+                    ran.append(rec)
+                    continue
+
             # Run oracle via shell (oracle_cmd may contain pipes and redirects).
-            oracle_cmd = rec.get("oracle_cmd", "")
+            oracle_cmd = str(rec.get("oracle_cmd", ""))
             rec["verified_at"] = effective_now.isoformat()
             stderr_text = ""
             try:
                 result = subprocess.run(
                     oracle_cmd,
                     shell=True,
+                    cwd=str(root_p),
                     capture_output=True,
                     timeout=oracle_timeout_s,
+                    stdin=subprocess.DEVNULL,
                 )
                 exit_code = result.returncode
-                stderr_text = result.stderr.decode(errors="replace")
+                stderr_text = result.stderr.decode(errors="replace") if isinstance(result.stderr, bytes) else str(result.stderr or "")
             except subprocess.TimeoutExpired:
                 exit_code = -1
                 stderr_text = "timeout"
@@ -288,7 +344,7 @@ def run_due(
 
             rec["exit_code"] = exit_code
             if stderr_text:
-                rec["stderr"] = stderr_text[:500]
+                rec["stderr"] = redact_text(stderr_text)[:500]
             rec["status"] = "pass" if exit_code == 0 else "fail"
             ran.append(rec)
 

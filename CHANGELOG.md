@@ -2,6 +2,17 @@
 
 All notable changes to `agent-evidence-kit` are documented in this file.
 
+## [0.7.3] - 2027-01-02
+
+### Fixed
+- **`aek defer` input snapshotting and execution hardening (`agent_evidence_kit/defer.py`):**
+  - Snapshots SHA-256 digests of declared `--inputs` globs at registration time and fails closed (`status="fail"`, `exit_code=-3`) during `--run-due` if any declared input file changed before deferred verification.
+  - Executes deferred oracle commands with `cwd` anchored to the repository `root` and `stdin=subprocess.DEVNULL`.
+  - Redacts secrets in captured `stderr` via `redact_text` before persisting to `.ai/deferred.json`.
+
+### Documentation
+- Added CrossHair symbolic-contract recipe bound to `aek record`.
+
 ## [0.7.2] - 2026-12-31
 
 ### Added

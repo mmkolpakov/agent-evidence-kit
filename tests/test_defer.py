@@ -144,6 +144,35 @@ class TestRunDue(unittest.TestCase):
             persisted = json.loads(store_p.read_text())
             self.assertEqual(persisted["records"][0]["status"], "pending")
 
+    def test_run_due_uses_root_and_redacts_stderr(self):
+        root, td = _make_root()
+        with td:
+            add_deferred(
+                "root-check",
+                "1m",
+                "pwd > cwd.txt; printf 'sk-1234567890123456\\n' >&2",
+                root=root,
+            )
+            _set_verify_after_past(root, "root-check")
+            updated = run_due(root=root)
+            self.assertEqual(updated[0]["status"], "pass")
+            self.assertTrue((root / "cwd.txt").is_file())
+            self.assertNotIn("sk-1234567890123456", updated[0].get("stderr", ""))
+            self.assertIn("[REDACTED_SK]", updated[0].get("stderr", ""))
+
+    def test_run_due_fails_when_declared_inputs_changed(self):
+        root, td = _make_root()
+        with td:
+            input_p = root / "input.txt"
+            input_p.write_text("before\n", encoding="utf-8")
+            add_deferred("input-check", "1m", "touch oracle-ran", inputs=["input.txt"], root=root)
+            input_p.write_text("after\n", encoding="utf-8")
+            _set_verify_after_past(root, "input-check")
+            updated = run_due(root=root)
+            self.assertEqual(updated[0]["status"], "fail")
+            self.assertEqual(updated[0]["exit_code"], -3)
+            self.assertFalse((root / "oracle-ran").exists())
+
 
 class TestFormatSummary(unittest.TestCase):
 
